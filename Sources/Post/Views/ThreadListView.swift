@@ -86,7 +86,8 @@ struct ThreadListView: View {
                                               accountColor: model.multipleAccounts && model.mailbox.accountId == nil
                                                   ? model.account(t.key.accountId).map { Color(hex: $0.color.hex) } : nil,
                                               showSnippet: model.prefs.showSnippets,
-                                              sentView: model.mailbox.systemBox == .sent || model.mailbox.systemBox == .drafts)
+                                              sentView: model.mailbox.systemBox == .sent || model.mailbox.systemBox == .drafts,
+                                              actions: model.prefs.config.reading.hoverActions) { a in hoverAction(a, t) }
                                         .id(t.key)
                                         .onTapGesture {
                                             let f = NSEvent.modifierFlags
@@ -133,6 +134,19 @@ struct ThreadListView: View {
         }
     }
 
+    /// A button on a row acts on that row alone, whatever else is selected.
+    private func hoverAction(_ a: Config.HoverAction, _ t: ThreadSummary) {
+        let keys = [t.key]
+        switch a {
+        case .read: Task { await model.apply(t.isUnread ? .markRead : .markUnread, to: keys) }
+        case .archive: Task { await model.apply(.archive, to: keys) }
+        case .trash: Task { await model.apply(.trash, to: keys) }
+        case .star: Task { await model.apply(t.isStarred ? .unstar : .star, to: keys) }
+        case .spam: Task { await model.apply(.spam, to: keys) }
+        case .move: FloatingMenu.shared.show(at: NSEvent.mouseLocation) { ThreadMenuView(keys: keys, startMoving: true) }
+        }
+    }
+
     private var emptyText: String {
         let ids = model.mailbox.accountId.map { [$0] } ?? model.accounts.map(\.id)
         if !ids.isEmpty, ids.allSatisfy({ !model.isConnected($0) }) {
@@ -160,6 +174,8 @@ struct ThreadRow: View {
     let accountColor: Color?
     let showSnippet: Bool
     let sentView: Bool
+    var actions: [Config.HoverAction] = []
+    var onAction: (Config.HoverAction) -> Void = { _ in }
     @State private var hover = false
 
     var body: some View {
@@ -226,6 +242,13 @@ struct ThreadRow: View {
             RoundedRectangle(cornerRadius: Theme.radiusSm)
                 .strokeBorder(selected ? Theme.accent.opacity(0.28) : .clear, lineWidth: 1)
         )
+        .overlay(alignment: .topTrailing) {
+            if hover && !actions.isEmpty {
+                HoverBar(actions: actions, unread: thread.isUnread, starred: thread.isStarred, onAction: onAction)
+                    .padding(.top, 5).padding(.trailing, 8)
+                    .transition(.opacity)
+            }
+        }
         .padding(.horizontal, 6)
         .contentShape(Rectangle())
         .onHover { hover = $0 }
@@ -240,6 +263,50 @@ struct ThreadRow: View {
         let names = thread.senders.map(\.shortName)
         if names.count <= 3 { return names.joined(separator: ", ") }
         return "\(names[0]) … \(names.suffix(2).joined(separator: ", "))"
+    }
+}
+
+/// The buttons on a row under the pointer (`reading.hoverActions`).
+struct HoverBar: View {
+    let actions: [Config.HoverAction]
+    let unread: Bool
+    let starred: Bool
+    let onAction: (Config.HoverAction) -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(actions, id: \.self) { a in
+                let (symbol, help) = Self.look(a, unread: unread, starred: starred)
+                IconButton(symbol: symbol, help: help, active: a == .star && starred, tint: Theme.star) { onAction(a) }
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.elev))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.borderStrong, lineWidth: 1))
+        .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+    }
+
+    static func look(_ a: Config.HoverAction, unread: Bool = true, starred: Bool = false) -> (symbol: String, help: String) {
+        switch a {
+        case .read: return unread ? ("envelope.open", "Mark read") : ("envelope.badge", "Mark unread")
+        case .archive: return ("archivebox", "Archive")
+        case .trash: return ("trash", "Move to Trash")
+        case .star: return starred ? ("star.fill", "Unstar") : ("star", "Star")
+        case .spam: return ("xmark.octagon", "Mark as spam")
+        case .move: return ("folder", "Move to folder…")
+        }
+    }
+
+    /// For Settings: what each one is called.
+    static func name(_ a: Config.HoverAction) -> String {
+        switch a {
+        case .read: return "Read / unread"
+        case .archive: return "Archive"
+        case .trash: return "Delete"
+        case .star: return "Star"
+        case .spam: return "Spam"
+        case .move: return "Move to folder"
+        }
     }
 }
 

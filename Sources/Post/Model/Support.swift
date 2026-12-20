@@ -154,6 +154,13 @@ final class KeyMonitor {
 
     private func handle(_ e: NSEvent) -> Bool {
         let model = AppModel.shared
+        // Settings sits over the mail: Esc closes it, and the mail's shortcuts stay off while it's open.
+        if model.settingsOpen {
+            guard e.keyCode == 53, NSApp.keyWindow?.identifier?.rawValue.hasPrefix("main") == true,
+                  !FloatingMenu.shared.isOpen, !PostDialog.shared.isOpen else { return false }
+            model.settingsOpen = false
+            return true
+        }
         guard model.prefs.singleKeyShortcuts, model.hasAccounts else { return false }
         guard let w = NSApp.keyWindow, w.identifier?.rawValue.hasPrefix("main") == true, w.attachedSheet == nil else { return false }
         if w.firstResponder is NSText || w.firstResponder is NSTextView { return false }

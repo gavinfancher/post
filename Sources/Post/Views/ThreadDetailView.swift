@@ -18,7 +18,8 @@ struct ThreadDetailView: View {
             } else if model.selection.count > 1 {
                 bulk
             } else {
-                placeholder(symbol: nil, text: model.hasAccounts ? "Pick \(model.rowNoun == "email" ? "an email" : "a conversation") to read it." : "")
+                // Nothing open: the pane stays blank.
+                Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .background(Theme.bg)
@@ -471,7 +472,7 @@ struct MessageCard: View {
 
     static func renderKey(_ m: MailMessage, model: AppModel, inline: [String: String]) -> String {
         let dark = model.darkOverride[m.id] ?? model.prefs.darkMail
-        return "\(m.id)|\(model.remoteAllowed(m))|\(model.prefs.blockTrackers)|\(model.prefs.cleanLinks)|\(dark.rawValue)|\(model.showQuotes.contains(m.id) || !model.prefs.hideQuotedText)|\(inline.count)"
+        return "\(m.id)|\(model.remoteAllowed(m))|\(model.prefs.blockTrackers)|\(model.prefs.cleanLinks)|\(dark.rawValue)|\(model.showQuotes.contains(m.id) || !model.prefs.hideQuotedText)|\(inline.count)|\(ThemeState.shared.mailColors.key)"
     }
 
     static func options(_ m: MailMessage, model: AppModel, inline: [String: String]) -> EmailDocument.Options {
@@ -479,7 +480,8 @@ struct MessageCard: View {
             sanitize: SanitizeOptions(allowRemote: model.remoteAllowed(m), blockTrackers: model.prefs.blockTrackers,
                                       cleanLinks: model.prefs.cleanLinks, inlineImages: inline),
             dark: model.darkOverride[m.id] ?? model.prefs.darkMail,
-            hideQuotes: model.prefs.hideQuotedText && !model.showQuotes.contains(m.id)
+            hideQuotes: model.prefs.hideQuotedText && !model.showQuotes.contains(m.id),
+            colors: ThemeState.shared.mailColors
         )
     }
 

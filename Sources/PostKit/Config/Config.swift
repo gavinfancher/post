@@ -17,6 +17,7 @@ public struct Config: Codable, Equatable, Sendable {
     public var keys = Keys()
     public var cache = Cache()
     public var sidebar = Sidebar()
+    public var appearance = Appearance()
     /// Gmail filters, kept here and made in Gmail by post. See `Rule`.
     public var rules: [Rule] = []
     public var accounts: [Account] = []
@@ -52,7 +53,30 @@ public struct Config: Codable, Equatable, Sendable {
         /// How HTML mail is shown. auto: mostly-text mail in post's dark colors, designed mail (its own
         /// backgrounds) as sent. always: designed mail inverted too. off: all mail as sent.
         public var darkMail: DarkMail = .auto
+        /// The buttons that show on an email in the list when the pointer is over it, left to right.
+        public var hoverActions: [HoverAction] = [.read, .archive, .trash]
     }
+
+    /// A button on an email in the list. read: mark read or unread, whichever it isn't.
+    public enum HoverAction: String, Codable, CaseIterable, Sendable { case read, archive, trash, star, spam, move }
+
+    /// How post looks.
+    public struct Appearance: Codable, Equatable, Sendable {
+        /// dark | light | system (follow macOS).
+        public var mode: Mode = .dark
+        /// The one color post uses for where you are, what's unread and the next thing to do:
+        /// a name (`Accent.presets`) or `"#rrggbb"`.
+        public var accent = "coral"
+        /// The Dock icon's look.
+        public var icon: IconStyle = .night
+        /// The icon's color: `"app"` for the accent above, else a name or `"#rrggbb"`.
+        public var iconColor = "app"
+        public init() {}
+    }
+
+    public enum Mode: String, Codable, CaseIterable, Sendable { case dark, light, system }
+    /// night: dark tile, colored envelope. day: light tile. solid: colored tile. glow: dark tile lit by the color. mono: dark tile, white envelope.
+    public enum IconStyle: String, Codable, CaseIterable, Sendable { case night, day, solid, glow, mono }
 
     /// What the sidebar shows, in what order, and how tightly.
     public struct Sidebar: Codable, Equatable, Sendable {
@@ -128,7 +152,7 @@ public struct Config: Codable, Equatable, Sendable {
 
     public struct Sync: Codable, Equatable, Sendable {
         /// How often to ask Gmail what changed (one small request per account).
-        public var pollSeconds = 60
+        public var pollSeconds = 15
         /// Conversations fetched per page, per account.
         public var pageSize = 40
         /// Requests in flight at once, per account.
@@ -213,6 +237,10 @@ public struct Config: Codable, Equatable, Sendable {
         c.cache.maxSizeMB = min(100_000, max(16, c.cache.maxSizeMB))
         c.cache.maxAttachmentMB = min(100, max(0, c.cache.maxAttachmentMB))
         c.cache.prefetch = min(50, max(0, c.cache.prefetch))
+        var acts = Set<HoverAction>()
+        c.reading.hoverActions = Array(c.reading.hoverActions.filter { acts.insert($0).inserted }.prefix(5))
+        if Accent.color(c.appearance.accent) == nil { c.appearance.accent = "coral" }
+        if c.appearance.iconColor != "app", Accent.color(c.appearance.iconColor) == nil { c.appearance.iconColor = "app" }
         var seen = Set<String>()
         c.accounts = c.accounts.filter { seen.insert($0.id).inserted }
         // Each box once per list; a favorite needs a box or a folder; folder paths without stray slashes.
@@ -352,18 +380,25 @@ public enum ConfigFile {
         return out
     }
 
-    private static let choices = [
-        "confirmLinks": Config.LinkConfirm.allCases.map(\.rawValue).joined(separator: ", "),
-        "detail": Config.NotificationDetail.allCases.map(\.rawValue).joined(separator: ", "),
-        "allAccounts": Config.Box.allCases.map(\.rawValue).joined(separator: ", "),
-        "boxes": Config.Box.allCases.map(\.rawValue).joined(separator: ", "),
-        "more": Config.Box.allCases.map(\.rawValue).joined(separator: ", "),
-        "box": Config.Box.allCases.map(\.rawValue).joined(separator: ", "),
-        "darkMail": Config.DarkMail.allCases.map(\.rawValue).joined(separator: ", "),
-        "sections": Config.Section.allCases.map(\.rawValue).joined(separator: ", "),
-        "counts": Config.Counts.allCases.map(\.rawValue).joined(separator: ", "),
-        "density": Config.Density.allCases.map(\.rawValue).joined(separator: ", "),
+    private static let choices: [String: String] = [
+        "confirmLinks": list(Config.LinkConfirm.self),
+        "detail": list(Config.NotificationDetail.self),
+        "allAccounts": list(Config.Box.self),
+        "boxes": list(Config.Box.self),
+        "more": list(Config.Box.self),
+        "box": list(Config.Box.self),
+        "darkMail": list(Config.DarkMail.self),
+        "sections": list(Config.Section.self),
+        "counts": list(Config.Counts.self),
+        "density": list(Config.Density.self),
+        "hoverActions": list(Config.HoverAction.self),
+        "mode": list(Config.Mode.self),
+        "icon": list(Config.IconStyle.self),
     ]
+
+    private static func list<T: CaseIterable & RawRepresentable>(_: T.Type) -> String where T.RawValue == String {
+        T.allCases.map(\.rawValue).joined(separator: ", ")
+    }
 
     private static func path(_ ctx: DecodingError.Context) -> String {
         ctx.codingPath.map { $0.intValue.map(String.init) ?? $0.stringValue }.joined(separator: ".")

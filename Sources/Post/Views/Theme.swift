@@ -1,31 +1,88 @@
+import PostKit
 import SwiftUI
 
-/// money's dark tokens (the ones notes and stash use too), with post's own accent: coral.
-/// One accent, used for where you are, what's unread and the one thing to do next.
+/// post's colors. Two sets of neutrals (dark, light) and one accent, which you choose (Settings ›
+/// Appearance). The accent is used for where you are, what's unread and the one thing to do next.
+///
+/// Views read these in `body`; `ThemeState` is observable, so changing the mode or the accent redraws
+/// everything that uses them.
 enum Theme {
-    static let bg = Color(hex: 0x0B0C0C)
-    static let side = Color(hex: 0x111312)
-    static let list = Color(hex: 0x0E0F0F)
-    static let panel = Color(hex: 0x161817)
-    static let panel2 = Color(hex: 0x1C1F1D)
-    static let elev = Color(hex: 0x232624)
-    static let border = Color(hex: 0x282B29)
-    static let borderStrong = Color(hex: 0x3A3E3B)
-    static let text = Color(hex: 0xECECEA)
-    static let ink = Color(hex: 0xDCDCD8)
-    static let muted = Color(hex: 0x9FA39F)
-    static let faint = Color(hex: 0x6B706C)
-    static let accent = Color(hex: 0xEF8A73)
-    static let accentSoft = Color(hex: 0x2B1A16)
-    static let accentInk = Color(hex: 0x200B06)
-    static let star = Color(hex: 0xF2C14B)
-    static let ok = Color(hex: 0x3FD79A)
-    static let warn = Color(hex: 0xE7B73F)
-    static let danger = Color(hex: 0xF06A6A)
+    private static var s: ThemeState { ThemeState.shared }
+    private static func pick(_ dark: UInt32, _ light: UInt32) -> Color { Color(hex: s.dark ? dark : light) }
+
+    static var bg: Color { pick(0x0B0C0C, 0xF4F4F2) }
+    static var side: Color { pick(0x111312, 0xECECE9) }
+    static var list: Color { pick(0x0E0F0F, 0xF8F8F6) }
+    static var panel: Color { pick(0x161817, 0xFFFFFF) }
+    static var panel2: Color { pick(0x1C1F1D, 0xEEEEEB) }
+    static var elev: Color { pick(0x232624, 0xFFFFFF) }
+    static var border: Color { pick(0x282B29, 0xE0E0DC) }
+    static var borderStrong: Color { pick(0x3A3E3B, 0xC9C9C4) }
+    static var text: Color { pick(0xECECEA, 0x1A1B1B) }
+    static var ink: Color { pick(0xDCDCD8, 0x2D2F2E) }
+    static var muted: Color { pick(0x9FA39F, 0x676B68) }
+    static var faint: Color { pick(0x6B706C, 0x989C99) }
+    static var accent: Color { Color(hex: s.accent) }
+    static var accentSoft: Color { Color(hex: s.accentSoft) }
+    static var accentInk: Color { Color(hex: s.accentInk) }
+    static var star: Color { pick(0xF2C14B, 0xD99A0B) }
+    static var ok: Color { pick(0x3FD79A, 0x17935F) }
+    static var warn: Color { pick(0xE7B73F, 0xB07A0A) }
+    static var danger: Color { pick(0xF06A6A, 0xD23F3F) }
     static let radius: CGFloat = 12
     static let radiusSm: CGFloat = 8
 
     static func mono(_ size: CGFloat, _ weight: Font.Weight = .medium) -> Font { .system(size: size, weight: weight, design: .monospaced) }
+}
+
+/// The look in force: dark or light, and the accent worked out for it. Set from `config.appearance`
+/// (and, for "system", from macOS) by `apply`.
+@Observable
+final class ThemeState: @unchecked Sendable {
+    static let shared = ThemeState()
+
+    private(set) var dark = true
+    /// The accent as chosen.
+    private(set) var base: UInt32 = 0xEF8A73
+    /// As drawn: a little deeper on a light background, so text in it stays readable.
+    private(set) var accent: UInt32 = 0xEF8A73
+    private(set) var accentSoft: UInt32 = 0x2B1A16
+    private(set) var accentInk: UInt32 = 0x200B06
+
+    var scheme: ColorScheme { dark ? .dark : .light }
+
+    func apply(dark: Bool, accent base: UInt32) {
+        guard dark != self.dark || base != self.base else { return }
+        self.dark = dark
+        self.base = base
+        accent = dark ? base : Self.mix(base, 0x000000, 0.22)
+        accentSoft = dark ? Self.mix(0x0B0C0C, base, 0.14) : Self.mix(0xFFFFFF, base, 0.16)
+        accentInk = Self.luminance(accent) > 0.42 ? Self.mix(0x000000, base, 0.12) : 0xFFFFFF
+    }
+
+    /// `a` moved toward `b` by `t` (0…1).
+    static func mix(_ a: UInt32, _ b: UInt32, _ t: Double) -> UInt32 {
+        func ch(_ v: UInt32, _ shift: UInt32) -> Double { Double((v >> shift) & 0xFF) }
+        func m(_ shift: UInt32) -> UInt32 { UInt32((ch(a, shift) * (1 - t) + ch(b, shift) * t).rounded()) << shift }
+        return m(16) | m(8) | m(0)
+    }
+
+    /// Relative luminance, 0 (black) to 1 (white).
+    static func luminance(_ v: UInt32) -> Double {
+        func lin(_ c: Double) -> Double { c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+        let r = lin(Double((v >> 16) & 0xFF) / 255), g = lin(Double((v >> 8) & 0xFF) / 255), b = lin(Double(v & 0xFF) / 255)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    /// CSS for mail shown in post's own colors (plain text, and mostly-text HTML).
+    var mailColors: EmailDocument.Colors {
+        func css(_ v: UInt32) -> String { Accent.hexString(v) }
+        return dark
+            ? .init(background: "#161817", text: "#dcdcd8", muted: "#9fa39f", border: "#3a3e3b", link: css(accent),
+                    selection: css(Self.mix(0x161817, base, 0.32)), dark: true)
+            : .init(background: "#ffffff", text: "#2d2f2e", muted: "#676b68", border: "#d6d6d2", link: css(accent),
+                    selection: css(Self.mix(0xFFFFFF, base, 0.3)), dark: false)
+    }
 }
 
 extension Color {

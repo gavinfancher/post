@@ -7,7 +7,8 @@ extension Config {
     /// makes Gmail's filters match them, so they run on Google's servers even with post closed, and a
     /// new machine with the same config.json ends up with the same rules.
     ///
-    /// Every rule takes its mail out of the inbox: into `then.folder`, or, with none, into Archive.
+    /// A rule takes its mail out of the inbox (into `then.folder`, or, with none, into Archive) unless
+    /// `then.keepInInbox` says to leave it there, with the folder's label on it.
     ///
     ///     {"name": "DoorDash", "when": {"from": "doordash.com"}, "then": {"markRead": true}}
     public struct Rule: Codable, Equatable, Hashable, Sendable {
@@ -52,18 +53,29 @@ extension Config {
             public var trash = false
             /// An address Gmail forwards to. It has to be verified in Gmail's settings first.
             public var forward: String?
+            /// Leave it in the inbox (the folder, if any, goes on as a label). Off: out of the inbox.
+            public var keepInInbox = false
 
             public init(folder: String? = nil, markRead: Bool = false, star: Bool = false,
-                        important: Bool? = nil, neverSpam: Bool = false, trash: Bool = false, forward: String? = nil) {
+                        important: Bool? = nil, neverSpam: Bool = false, trash: Bool = false, forward: String? = nil,
+                        keepInInbox: Bool = false) {
                 self.folder = folder; self.markRead = markRead; self.star = star
                 self.important = important; self.neverSpam = neverSpam; self.trash = trash; self.forward = forward
+                self.keepInInbox = keepInInbox
             }
         }
 
-        /// Whether it says which mail. (It always does something: takes it out of the inbox.)
+        /// Whether it says which mail.
         public var isComplete: Bool { when.criteriaCount > 0 }
 
         public func applies(to account: String) -> Bool { self.account == nil || self.account == account.lowercased() }
+
+        /// Its name, or with none, what it's about: the sender, the subject, or "New rule".
+        public var displayName: String {
+            name.trimmingCharacters(in: .whitespaces).isEmpty
+                ? [when.from, when.subject, when.to, when.words].compactMap(\.nonEmpty).first ?? "New rule"
+                : name
+        }
 
         /// A one-line summary: "from doordash.com → Archive, mark read".
         public var summary: String {
@@ -76,7 +88,11 @@ extension Config {
             if let s = when.without.nonEmpty { w.append("without \(quoted(s))") }
             if when.hasAttachment { w.append("with attachment") }
             var t: [String] = []
-            t.append(then.folder.nonEmpty.map { "move to \($0)" } ?? "Archive")
+            if then.keepInInbox {
+                t.append(then.folder.nonEmpty.map { "label \($0)" } ?? "keep in inbox")
+            } else {
+                t.append(then.folder.nonEmpty.map { "move to \($0)" } ?? "Archive")
+            }
             if then.markRead { t.append("mark read") }
             if then.star { t.append("star") }
             if then.important == true { t.append("mark important") }
@@ -134,7 +150,7 @@ extension Config.Rule.When {
 }
 
 extension Config.Rule.Then {
-    enum CodingKeys: String, CodingKey { case folder, markRead, star, important, neverSpam, trash, forward }
+    enum CodingKeys: String, CodingKey { case folder, markRead, star, important, neverSpam, trash, forward, keepInInbox }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         folder = try c.decodeIfPresent(String.self, forKey: .folder)
@@ -144,6 +160,7 @@ extension Config.Rule.Then {
         neverSpam = try c.decodeIfPresent(Bool.self, forKey: .neverSpam) ?? false
         trash = try c.decodeIfPresent(Bool.self, forKey: .trash) ?? false
         forward = try c.decodeIfPresent(String.self, forKey: .forward)
+        keepInInbox = try c.decodeIfPresent(Bool.self, forKey: .keepInInbox) ?? false
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -154,6 +171,7 @@ extension Config.Rule.Then {
         if neverSpam { try c.encode(true, forKey: .neverSpam) }
         if trash { try c.encode(true, forKey: .trash) }
         try c.encodeIfPresent(forward.nonEmpty, forKey: .forward)
+        if keepInInbox { try c.encode(true, forKey: .keepInInbox) }
     }
 }
 
@@ -237,8 +255,8 @@ public enum RuleSync {
         if t.star { add.append("STARRED") }
         if t.important == true { add.append("IMPORTANT") }
         if t.trash { add.append("TRASH") }
-        // Every rule files its mail away: out of the inbox, into its folder or Archive.
-        remove.append("INBOX")
+        // Out of the inbox, into its folder or Archive, unless it's kept there.
+        if !t.keepInInbox { remove.append("INBOX") }
         if t.markRead { remove.append("UNREAD") }
         if t.neverSpam { remove.append("SPAM") }
         if t.important == false { remove.append("IMPORTANT") }
@@ -277,8 +295,7 @@ public enum RuleSync {
         }
         guard userLabels.count <= 1 else { return nil }
         then.folder = userLabels.first
-        // A filter that leaves mail in the inbox isn't a rule post can have (every rule files mail away).
-        guard (f.action.removeLabelIds ?? []).contains("INBOX") else { return nil }
+        then.keepInInbox = !(f.action.removeLabelIds ?? []).contains("INBOX")
         for id in f.action.removeLabelIds ?? [] {
             switch id {
             case "INBOX": break

@@ -36,11 +36,6 @@ struct PostApp: App {
         .windowToolbarStyle(.unified(showsTitle: true))
         .commandsRemoved()
 
-        Settings {
-            SettingsView()
-                .environment(model)
-        }
-
         MenuBarExtra(isInserted: Binding(get: { model.prefs.menuBarExtra }, set: { model.prefs.menuBarExtra = $0 })) {
             MenuBarView().environment(model)
         } label: {
@@ -57,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             BlockRules.shared.prepare()
             KeyMonitor.shared.install()
+            AppearanceController.shared.install()
             if let dir = Snapshot.dir { Task { await Snapshot.run(to: dir) } }
         }
     }
@@ -84,6 +80,9 @@ struct PostCommands: Commands {
     let model: AppModel
 
     var body: some Commands {
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings…") { model.openSettings() }.keyboardShortcut(",")
+        }
         CommandGroup(replacing: .newItem) {
             Button("New Message") { model.compose() }.keyboardShortcut("n")
         }

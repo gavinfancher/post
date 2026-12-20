@@ -87,7 +87,7 @@ import Testing
     @Test func getAndSetByPath() throws {
         var c = Config()
         c.accounts = [Config.Account(email: "me@x.io")]
-        #expect(ConfigFile.render(try ConfigFile.get("sync.pollSeconds", in: c)) == "60")
+        #expect(ConfigFile.render(try ConfigFile.get("sync.pollSeconds", in: c)) == "15")
         c = try ConfigFile.set("privacy.loadRemoteContent", raw: "true", in: c)
         #expect(c.privacy.loadRemoteContent)
         c = try ConfigFile.set("accounts.0.signature", raw: "-- me", in: c) // not JSON: taken as a string
@@ -244,5 +244,26 @@ import Testing
         let d = try await demo.history(since: "0")
         #expect(d.touchedThreads.contains(first.id))
         #expect(d.touchedLabels.contains("STARRED"))
+    }
+}
+
+@Suite struct AppearanceConfigTests {
+    @Test func accentNamesAndHex() {
+        #expect(Accent.color("coral") == 0xEF8A73)
+        #expect(Accent.color("#1a2b3c") == 0x1A2B3C)
+        #expect(Accent.color("#abc") == 0xAABBCC)
+        #expect(Accent.color("chartreuse") == nil)
+    }
+
+    @Test func unknownAccentFallsBack() throws {
+        let c = try ConfigFile.parse(Data(##"{"appearance": {"accent": "nope", "iconColor": "#zzz", "mode": "light"}}"##.utf8))
+        #expect(c.appearance.accent == "coral")
+        #expect(c.appearance.iconColor == "app")
+        #expect(c.appearance.mode == .light)
+    }
+
+    @Test func hoverActionsAreUnique() throws {
+        let c = try ConfigFile.parse(Data(#"{"reading": {"hoverActions": ["archive", "archive", "star"]}}"#.utf8))
+        #expect(c.reading.hoverActions == [.archive, .star])
     }
 }

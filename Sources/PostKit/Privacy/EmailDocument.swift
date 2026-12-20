@@ -9,9 +9,26 @@ public enum EmailDocument {
         public var dark: Config.DarkMail
         /// Hide the quoted earlier messages (gmail_quote, blockquote type=cite, "> " lines).
         public var hideQuotes: Bool
-        public init(sanitize: SanitizeOptions, dark: Config.DarkMail = .auto, hideQuotes: Bool = true) {
-            self.sanitize = sanitize; self.dark = dark; self.hideQuotes = hideQuotes
+        /// post's own colors, for mail drawn in them.
+        public var colors: Colors
+        public init(sanitize: SanitizeOptions, dark: Config.DarkMail = .auto, hideQuotes: Bool = true, colors: Colors = .dark) {
+            self.sanitize = sanitize; self.dark = dark; self.hideQuotes = hideQuotes; self.colors = colors
         }
+    }
+
+    /// The colors of post's theme, as CSS values.
+    public struct Colors: Sendable, Equatable {
+        public var background, text, muted, border, link, selection: String
+        /// A dark theme. In a light one, designed mail is never inverted.
+        public var dark: Bool
+        public init(background: String, text: String, muted: String, border: String, link: String, selection: String, dark: Bool) {
+            self.background = background; self.text = text; self.muted = muted; self.border = border
+            self.link = link; self.selection = selection; self.dark = dark
+        }
+        public static let dark = Colors(background: "#161817", text: "#dcdcd8", muted: "#9fa39f", border: "#3a3e3b",
+                                        link: "#ef8a73", selection: "#4a2a22", dark: true)
+        /// Part of a render cache key.
+        public var key: String { [background, text, link].joined() }
     }
 
     public struct Rendered: Sendable {
@@ -41,13 +58,13 @@ public enum EmailDocument {
         // Designed mail is left as its sender made it, or inverted when you've asked for that.
         let designed = isDesigned(info.html)
         let native = options.dark != .off && !designed
-        let inverted = options.dark == .always && designed
-        let theme = native ? nativeDarkCSS : inverted ? darkCSS : ""
+        let inverted = options.dark == .always && designed && options.colors.dark
+        let theme = native ? nativeCSS(options.colors) : inverted ? darkCSS : ""
 
         let page = """
         <!doctype html><html><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="\(csp(options.sanitize.allowRemote))">
-        <meta name="color-scheme" content="\(native ? "dark" : "light")">
+        <meta name="color-scheme" content="\(native && options.colors.dark ? "dark" : "light")">
         <style>\(baseHTMLCSS)\(theme)\(options.hideQuotes ? hideQuotesCSS : "")</style>
         </head><body><div class="post-mail">\(info.html)</div></body></html>
         """
@@ -100,8 +117,8 @@ public enum EmailDocument {
         let page = """
         <!doctype html><html><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="\(csp(false))">
-        <meta name="color-scheme" content="dark">
-        <style>\(plainCSS)\(options.hideQuotes ? hideQuotesCSS : "")</style>
+        <meta name="color-scheme" content="\(options.colors.dark ? "dark" : "light")">
+        <style>\(plainCSS(options.colors))\(options.hideQuotes ? hideQuotesCSS : "")</style>
         </head><body>\(info.html)</body></html>
         """
         return Rendered(html: page, info: info, isPlain: true, hasQuotedText: hasQuotes)
@@ -130,17 +147,17 @@ public enum EmailDocument {
     """
 
     /// Mostly-text HTML mail in post's colors, the same as plain-text mail.
-    static let nativeDarkCSS = """
-    html,body{background:#161817 !important;}
-    body{color:#dcdcd8 !important;line-height:1.6;}
+    static func nativeCSS(_ c: Colors) -> String { """
+    html,body{background:\(c.background) !important;}
+    body{color:\(c.text) !important;line-height:1.6;}
     .post-mail{padding:2px 2px 6px;}
-    .post-mail *{color:inherit !important;background-color:transparent !important;border-color:#3a3e3b !important;}
-    .post-mail a,.post-mail a *{color:#ef8a73 !important;text-decoration:none;}
+    .post-mail *{color:inherit !important;background-color:transparent !important;border-color:\(c.border) !important;}
+    .post-mail a,.post-mail a *{color:\(c.link) !important;text-decoration:none;}
     .post-mail a:hover{text-decoration:underline;}
-    hr{border:0;border-top:1px solid #3a3e3b !important;}
-    blockquote{color:#9fa39f !important;}
-    ::selection{background:#4a2a22;}
-    """
+    hr{border:0;border-top:1px solid \(c.border) !important;}
+    blockquote{color:\(c.muted) !important;}
+    ::selection{background:\(c.selection);}
+    """ }
 
     static let darkCSS = """
     html{filter:invert(0.92) hue-rotate(180deg);}
@@ -151,13 +168,13 @@ public enum EmailDocument {
     .gmail_quote,.yahoo_quoted,blockquote[type="cite"],.moz-cite-prefix,#divRplyFwdMsg,#divRplyFwdMsg ~ *,#appendonsend ~ *{display:none !important;}
     """
 
-    static let plainCSS = """
-    html,body{margin:0;padding:0;background:#161817;}
-    body{color:#dcdcd8;font:14px/1.65 -apple-system,system-ui,sans-serif;-webkit-font-smoothing:antialiased;padding:2px 2px 6px;}
+    static func plainCSS(_ c: Colors) -> String { """
+    html,body{margin:0;padding:0;background:\(c.background);}
+    body{color:\(c.text);font:14px/1.65 -apple-system,system-ui,sans-serif;-webkit-font-smoothing:antialiased;padding:2px 2px 6px;}
     .plain{white-space:pre-wrap;overflow-wrap:anywhere;}
-    .quote{color:#9fa39f;margin-top:14px;}
-    a{color:#ef8a73;text-decoration:none;}
+    .quote{color:\(c.muted);margin-top:14px;}
+    a{color:\(c.link);text-decoration:none;}
     a:hover{text-decoration:underline;}
-    ::selection{background:#4a2a22;}
-    """
+    ::selection{background:\(c.selection);}
+    """ }
 }

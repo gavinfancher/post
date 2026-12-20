@@ -77,6 +77,8 @@ final class AppModel {
     private var rulesBefore: [String: [Config.Rule]] = [:]
     /// The rule the Rules settings should open, when one was just made from a message.
     var editRule: Int?
+    /// Settings is open, as a panel over the mail in the main window.
+    var settingsOpen = false
     var oauthConfig: OAuthClientConfig?
     var signingIn = false
     /// Conversations being dragged from the list (to drop on a folder).
@@ -141,6 +143,7 @@ final class AppModel {
         let demo = CommandLine.arguments.contains("--demo") || ProcessInfo.processInfo.environment["POST_DEMO"] == "1"
         prefs = Preferences(readOnly: demo)
         prefs.onChange = { [weak self] old, new in self?.configChanged(from: old, to: new) }
+        AppearanceController.shared.apply(prefs.config.appearance)
     }
 
     // MARK: start-up
@@ -282,6 +285,7 @@ final class AppModel {
             if d.reset { await refreshLabels(a) }
             else if !d.touchedLabels.isEmpty { await refreshLabels(a, only: d.touchedLabels) }
             accountErrors[a] = nil
+            warm(a, touched: d.reset ? nil : d.touchedLabels, launch: true)
         } catch {
             if GmailError.isOffline(error) { offline = true; return }
             await refreshLabels(a)
@@ -296,6 +300,7 @@ final class AppModel {
     // MARK: config
 
     private func configChanged(from old: Config, to new: Config) {
+        if old.appearance != new.appearance { AppearanceController.shared.apply(new.appearance) }
         if old.sync.pollSeconds != new.sync.pollSeconds, pollTask != nil { startPolling() }
         if old.reading.conversations != new.reading.conversations { Task { await switchListMode() } }
         if old.notifications.dockBadge != new.notifications.dockBadge { updateBadge() }
@@ -1366,6 +1371,7 @@ final class AppModel {
                 if let cache, !d.deletedMessages.isEmpty { await cache.removeMessages(account: a, ids: d.deletedMessages) }
                 if d.reset || manual { await refreshLabels(a) }
                 else if !d.touchedLabels.isEmpty { await refreshLabels(a, only: d.touchedLabels) }
+                warm(a, touched: d.reset || manual ? nil : d.touchedLabels)
             } catch {
                 if GmailError.isOffline(error) { offline = true }
                 else { accountFailed(a, error) }
@@ -1384,6 +1390,57 @@ final class AppModel {
             }
         }
         refreshCacheStats()
+    }
+
+    // MARK: keeping other boxes current
+
+    @ObservationIgnored private var warmTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var warmPending: [String: Set<Mailbox>] = [:]
+
+    /// Brings the cached first page of the boxes a change touched up to date in the background, so
+    /// switching to one (say Archive, after archiving on your phone) shows current mail at once instead
+    /// of last time's list and then a jump. Costs one list request per box, plus metadata only for
+    /// threads that changed. `touched` nil means anything may have changed (a reset, or ⌘R).
+    /// At launch, boxes that were never cached are filled too.
+    private func warm(_ a: String, touched: Set<String>?, launch: Bool = false) {
+        guard let cache, services[a] != nil else { return }
+        let userLabels = (labels[a] ?? []).filter { $0.type == "user" }
+        let boxes: [Mailbox] = SystemBox.primary.map { .system($0, a) } + userLabels.map { Mailbox(accountId: a, kind: .label(id: $0.id, name: $0.name)) }
+        let affected = boxes.filter { b in
+            guard let t = touched else { return b.query != nil || b.systemBox != nil }
+            if t.isEmpty { return false }
+            // Archive is a search over everything outside the inbox: any change can move it.
+            if b.query != nil { return true }
+            return !Set(b.labelIds).isDisjoint(with: t)
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            var picks = Set(affected)
+            if launch {
+                for b in boxes where b.systemBox != nil {
+                    if await cache.cachedPage(account: a, key: b.cacheKey) == nil { picks.insert(b) }
+                }
+            }
+            // The box on screen was just reloaded with the list.
+            if self.mailbox.accountId == nil || self.mailbox.accountId == a {
+                let onScreen = self.listCacheKey; picks = picks.filter { $0.cacheKey != onScreen }
+            }
+            guard !picks.isEmpty else { return }
+            warmPending[a, default: []].formUnion(picks)
+            if warmTasks[a] == nil { warmTasks[a] = Task { await self.drainWarm(a, cache: cache) } }
+        }
+    }
+
+    private func drainWarm(_ a: String, cache: MailCache) async {
+        defer { warmTasks[a] = nil }
+        while let b = warmPending[a]?.popFirst() {
+            guard let s = services[a] else { warmPending[a] = nil; return }
+            guard let page = try? await MailSync.page(s, cache: cache, account: a, labelIds: b.labelIds, query: b.query,
+                                                     pageToken: nil, pageSize: config.sync.pageSize,
+                                                     concurrency: max(1, config.sync.concurrency / 2), listKey: b.cacheKey)
+            else { continue }
+            for r in page.fetched { remember(r.senders + r.recipients) }
+        }
     }
 
     func openFromNotification(_ key: ThreadKey) {
@@ -1747,10 +1804,7 @@ extension AppModel {
     func adopt(_ filter: GmailFilter, in account: String) {
         let byId = Dictionary((labels[account] ?? []).filter { $0.type != "system" }.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
         guard let r = RuleSync.rule(from: filter, folders: byId, account: account) else {
-            let keepsInbox = !(filter.action.removeLabelIds ?? []).contains(Gmail.inbox)
-            show(keepsInbox
-                 ? "That filter leaves mail in the inbox, and every post rule files mail away. Keep it in Gmail, or delete it and make it here."
-                 : "post can't show that filter (it uses something post doesn't have, like a size test). Change it in Gmail instead.", error: true)
+            show("post can't show that filter (it uses something post doesn't have, like a size test or two folders). Change it in Gmail instead.", error: true)
             return
         }
         prefs.update { $0.rules.append(r) }
@@ -1779,7 +1833,7 @@ extension AppModel {
                 }
                 var add: [String] = [], remove: [String] = []
                 if let folderId { add.append(folderId) }
-                remove.append(Gmail.inbox) // every rule files mail away
+                if !rule.then.keepInInbox { remove.append(Gmail.inbox) }
                 if rule.then.markRead { remove.append(Gmail.unread) }
                 if rule.then.star { add.append(Gmail.starred) }
                 if rule.then.important == true { add.append(Gmail.important) }
@@ -1819,14 +1873,13 @@ extension AppModel {
 }
 
 extension AppModel {
-    /// Opens Settings at `tab` from anywhere (a pop-up menu has no SwiftUI scene to ask), through the app menu's Settings… item.
-    func openSettings(tab: String) {
-        UserDefaults.standard.set(tab, forKey: "settingsTab")
-        let items = NSApp.mainMenu?.items.flatMap { $0.submenu?.items ?? [] } ?? []
-        if let item = items.first(where: { $0.keyEquivalent == "," && $0.keyEquivalentModifierMask == .command }),
-           let menu = item.menu {
-            menu.performActionForItem(at: menu.index(of: item))
-        }
+    /// Opens Settings, a panel over the mail in the main window, at `tab` (or where it was last).
+    func openSettings(tab: String? = nil) {
+        if let tab { UserDefaults.standard.set(tab, forKey: "settingsTab") }
+        FloatingMenu.shared.close()
+        settingsOpen = true
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true }?.makeKeyAndOrderFront(nil)
     }
 
     /// Starts a rule from a message and opens it in Settings › Rules.

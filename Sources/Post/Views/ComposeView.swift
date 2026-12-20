@@ -67,7 +67,7 @@ struct ComposeView: View {
         }
         .frame(minWidth: 560, minHeight: 440)
         .navigationTitle(c.windowTitle)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(ThemeState.shared.scheme)
         .tint(Theme.accent)
         .onAppear { focus = c.focusBody ? .body : (c.to.isEmpty ? .to : .subject) }
         .onChange(of: c.to) { c.changed() }

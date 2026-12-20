@@ -24,7 +24,7 @@ struct RootView: View {
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 900, minHeight: 560)
         .background(Theme.bg)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(ThemeState.shared.scheme)
         .tint(Theme.accent)
         .task {
             model.openComposeWindow = { id in openWindow(id: "compose", value: id) }
@@ -67,7 +67,32 @@ struct RootView: View {
             }
             .ignoresSafeArea(.container, edges: .top)
         }
+        .overlay { SettingsOverlay() }
         .overlay(alignment: .bottom) { ToastView() }
+    }
+}
+
+/// Settings, over the mail in the same window: the mail dims behind it, and a click there, Esc or ✕ closes it.
+struct SettingsOverlay: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        ZStack {
+            if model.settingsOpen {
+                Color.black.opacity(0.62)
+                    .contentShape(Rectangle())
+                    .onTapGesture { model.settingsOpen = false }
+                    .transition(.opacity)
+                SettingsView()
+                    .frame(maxWidth: 1180, maxHeight: 860)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.borderStrong, lineWidth: 1))
+                    .shadow(color: .black.opacity(0.5), radius: 30, y: 10)
+                    .padding(.horizontal, 36).padding(.top, 44).padding(.bottom, 28)
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+            }
+        }
+        .animation(.easeOut(duration: 0.16), value: model.settingsOpen)
     }
 }
 

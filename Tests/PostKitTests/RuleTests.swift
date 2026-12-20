@@ -92,8 +92,11 @@ import Testing
         // Things post can't say aren't turned into something else.
         let sized = GmailFilter(criteria: .init(from: "a", size: 1000, sizeComparison: "larger"), action: .init(removeLabelIds: ["INBOX"]))
         #expect(RuleSync.rule(from: sized, folders: [:], account: me) == nil)
-        let staysInInbox = GmailFilter(criteria: .init(from: "a"), action: .init(addLabelIds: ["STARRED"]))
-        #expect(RuleSync.rule(from: staysInInbox, folders: [:], account: me) == nil)
+        // A filter that leaves mail in the inbox comes back as a rule that keeps it there, and round-trips.
+        let staysInInbox = GmailFilter(criteria: .init(from: "a"), action: .init(addLabelIds: ["L1", "STARRED"]))
+        let kept = RuleSync.rule(from: staysInInbox, folders: ["L1": "ast"], account: me)
+        #expect(kept?.then.keepInInbox == true && kept?.then.folder == "ast" && kept?.then.star == true)
+        #expect(kept.flatMap { RuleSync.filter(for: $0, folders: ["ast": "L1"]) }.map { RuleSync.key($0) } == RuleSync.key(staysInInbox))
         let twoLabels = GmailFilter(criteria: .init(from: "a"), action: .init(addLabelIds: ["L1", "L2"], removeLabelIds: ["INBOX"]))
         #expect(RuleSync.rule(from: twoLabels, folders: ["L1": "a", "L2": "b"], account: me) == nil)
     }

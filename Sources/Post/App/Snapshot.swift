@@ -17,6 +17,23 @@ enum Snapshot {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         func wait(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
         await wait(3)
+        // POST_SNAPSHOT_SETTINGS=1: just every Settings page, dark then light, and the inbox in light.
+        if ProcessInfo.processInfo.environment["POST_SNAPSHOT_SETTINGS"] != nil {
+            for mode in [Config.Mode.dark, .light] {
+                model.prefs.update { $0.appearance.mode = mode }
+                for page in SettingsView.pages.map(\.id) {
+                    UserDefaults.standard.set(page, forKey: "settingsTab")
+                    model.openSettings()
+                    await wait(1.2)
+                    capture(dir.appendingPathComponent("s-\(mode.rawValue)-\(page).png"))
+                }
+                model.settingsOpen = false
+                await wait(0.8)
+                capture(dir.appendingPathComponent("s-\(mode.rawValue)-main.png"))
+            }
+            NSApp.terminate(nil)
+            return
+        }
         capture(dir.appendingPathComponent("1-inbox.png"))
         model.unreadOnly = true
         await wait(1.5)
@@ -56,20 +73,24 @@ enum Snapshot {
         }
         // Settings › Sidebar, drawn into a window of our own (the Settings scene can't be opened from here).
         UserDefaults.standard.set("sidebar", forKey: "settingsTab")
-        let settings = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 1700), styleMask: [.titled], backing: .buffered, defer: false)
-        settings.contentView = NSHostingView(rootView: SettingsView().environment(model).frame(width: 640, height: 1700))
+        let settings = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 1500), styleMask: [.titled], backing: .buffered, defer: false)
+        settings.contentView = NSHostingView(rootView: SettingsView().environment(model).frame(width: 1000, height: 1500))
         settings.orderFront(nil)
         await wait(1)
         capture(dir.appendingPathComponent("9-settings-sidebar.png"), window: settings)
         settings.orderOut(nil)
+        // Settings › Rules, over the mail as it really opens: the list, then a rule open in the editor.
         UserDefaults.standard.set("rules", forKey: "settingsTab")
-        if !model.prefs.config.rules.isEmpty { model.editRule = 0 }
-        let rules = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 1500), styleMask: [.titled], backing: .buffered, defer: false)
-        rules.contentView = NSHostingView(rootView: SettingsView().environment(model).frame(width: 640, height: 1500))
-        rules.orderFront(nil)
-        await wait(2.5)
-        capture(dir.appendingPathComponent("10-settings-rules.png"), window: rules)
-        rules.orderOut(nil)
+        model.openSettings()
+        await wait(1.5)
+        capture(dir.appendingPathComponent("10-settings-rules.png"))
+        if !model.prefs.config.rules.isEmpty {
+            model.editRule = 0
+            await wait(1.5)
+            capture(dir.appendingPathComponent("13-settings-rule-editor.png"))
+        }
+        model.settingsOpen = false
+        await wait(0.5)
         model.compose(to: "", subject: "", body: "")
         await wait(2)
         if let w = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("compose") == true }) {

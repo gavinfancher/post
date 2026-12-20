@@ -3,7 +3,8 @@ import SwiftUI
 
 struct SidebarView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.openSettings) private var openSettings
+    /// Drawn as a picture in Settings: no footer.
+    var preview = false
     @State private var showMore: Set<String> = []
     /// What's being dragged and what it's over, by drag id ("box:inbox", "folder:me@x.io|org/homelab", …).
     @State private var dragging: String?
@@ -44,7 +45,7 @@ struct SidebarView: View {
             }
             .scrollIndicators(.never)
 
-            footer
+            if !preview { footer }
         }
         .background(Theme.side)
     }
@@ -58,11 +59,14 @@ struct SidebarView: View {
             header("favorites", "Favorites")
             ForEach(favorites, id: \.0) { i, box, title in
                 row(box, title: title, favoriteIndex: i)
-                    .reorderable("fav:\(i)", dragging: $dragging, hovering: $hovering, accepts: { $0.hasPrefix("fav:") }) { from, _ in
+                    .reorderable("fav:\(i)", dragging: $dragging, hovering: $hovering, accepts: { $0.hasPrefix("fav:") }) { from, _, below in
                         guard let f = Int(from.dropFirst(4)) else { return }
                         model.prefs.update { c in
+                            guard c.sidebar.favorites.indices.contains(f), c.sidebar.favorites.indices.contains(i) else { return }
+                            let target = c.sidebar.favorites[i]
                             let item = c.sidebar.favorites.remove(at: f)
-                            c.sidebar.favorites.insert(item, at: min(i, c.sidebar.favorites.count))
+                            let at = (c.sidebar.favorites.firstIndex(of: target) ?? c.sidebar.favorites.count) + (below ? 1 : 0)
+                            c.sidebar.favorites.insert(item, at: min(at, c.sidebar.favorites.count))
                         }
                     }
             }
@@ -76,12 +80,12 @@ struct SidebarView: View {
             header("allAccounts", "All accounts")
             ForEach(cfg.allAccounts, id: \.self) { b in
                 row(.system(SystemBox(b)))
-                    .reorderable("all:\(b.rawValue)", dragging: $dragging, hovering: $hovering, accepts: { $0.hasPrefix("all:") }) { from, _ in
+                    .reorderable("all:\(b.rawValue)", dragging: $dragging, hovering: $hovering, accepts: { $0.hasPrefix("all:") }) { from, _, below in
                         guard let moving = Config.Box(rawValue: String(from.dropFirst(4))) else { return }
                         model.prefs.update { c in
                             c.sidebar.allAccounts.removeAll { $0 == moving }
-                            let at = c.sidebar.allAccounts.firstIndex(of: b) ?? c.sidebar.allAccounts.count
-                            c.sidebar.allAccounts.insert(moving, at: at)
+                            let at = (c.sidebar.allAccounts.firstIndex(of: b) ?? c.sidebar.allAccounts.count) + (below ? 1 : 0)
+                            c.sidebar.allAccounts.insert(moving, at: min(at, c.sidebar.allAccounts.count))
                         }
                     }
             }
@@ -137,13 +141,13 @@ struct SidebarView: View {
         }
         .buttonStyle(.plain)
         .onRightClick { p in menu(at: p, account: a.id, rename: .name(key: a.id, current: name(a.id, a.email))) }
-        .reorderable("acct:\(a.id)", dragging: $dragging, hovering: $hovering, accepts: { $0.hasPrefix("acct:") }) { from, _ in
+        .reorderable("acct:\(a.id)", dragging: $dragging, hovering: $hovering, accepts: { $0.hasPrefix("acct:") }) { from, _, below in
             let moving = String(from.dropFirst(5))
             model.prefs.update { c in
                 guard let f = c.accounts.firstIndex(where: { $0.id == moving }) else { return }
                 let item = c.accounts.remove(at: f)
-                let at = c.accounts.firstIndex(where: { $0.id == a.id }) ?? c.accounts.count
-                c.accounts.insert(item, at: at)
+                let at = (c.accounts.firstIndex(where: { $0.id == a.id }) ?? c.accounts.count) + (below ? 1 : 0)
+                c.accounts.insert(item, at: min(at, c.accounts.count))
             }
         }
 
@@ -236,13 +240,14 @@ struct SidebarView: View {
     /// moves it under More, and the other way round.
     private func boxRow(_ b: Config.Box, account: String) -> some View {
         row(.system(SystemBox(b), account))
-            .reorderable("box:\(b.rawValue)|\(account)", dragging: $dragging, hovering: $hovering, accepts: { $0.hasPrefix("box:") }) { from, _ in
+            .reorderable("box:\(b.rawValue)|\(account)", dragging: $dragging, hovering: $hovering, accepts: { $0.hasPrefix("box:") }) { from, _, below in
                 guard let moving = Config.Box(rawValue: String(from.dropFirst(4).prefix { $0 != "|" })), moving != b else { return }
+                let d = below ? 1 : 0
                 model.prefs.update { c in
                     c.sidebar.boxes.removeAll { $0 == moving }
                     c.sidebar.more.removeAll { $0 == moving }
-                    if let i = c.sidebar.boxes.firstIndex(of: b) { c.sidebar.boxes.insert(moving, at: i) }
-                    else if let i = c.sidebar.more.firstIndex(of: b) { c.sidebar.more.insert(moving, at: i) }
+                    if let i = c.sidebar.boxes.firstIndex(of: b) { c.sidebar.boxes.insert(moving, at: i + d) }
+                    else if let i = c.sidebar.more.firstIndex(of: b) { c.sidebar.more.insert(moving, at: i + d) }
                 }
             }
     }
@@ -288,7 +293,14 @@ struct SidebarView: View {
         }
         .onRightClick { p in menu(at: p, account: account, folder: n.path) }
         .overlay(RoundedRectangle(cornerRadius: 7).fill(Theme.accent.opacity(folderDrop == .into(n.path) ? 0.16 : 0)))
-        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.accent.opacity(folderDrop == .into(n.path) || folderDrop == .beside(n.path) ? 0.8 : 0), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.accent.opacity(folderDrop == .into(n.path) ? 0.8 : 0), lineWidth: 1))
+        // Reordering among its neighbors: a line where it will go, not an outline (that means "inside").
+        .overlay(alignment: folderDrop == .beside(n.path, below: true) ? .bottom : .top) {
+            if folderDrop == .beside(n.path, below: true) || folderDrop == .beside(n.path, below: false) {
+                InsertionLine().padding(.leading, CGFloat(item.depth) * 14 + 14)
+                    .offset(y: folderDrop == .beside(n.path, below: true) ? 3.5 : -3.5)
+            }
+        }
         .onDrag {
             model.draggingThreads = nil
             dragging = "folder:\(account)|\(n.path)"
@@ -307,10 +319,11 @@ struct SidebarView: View {
                 case .nest(let moving):
                     let target = n.path + "/" + FolderNode.lastComponent(moving)
                     Task { await model.renameFolder(moving, to: target, in: account) }
-                case .reorder(let moving):
+                case .reorder(let moving, let below):
                     var siblings = FolderNode.siblings(of: n.path, in: tree).map(\.path)
                     siblings.removeAll { $0 == moving }
-                    siblings.insert(moving, at: siblings.firstIndex(of: n.path) ?? siblings.count)
+                    let at = (siblings.firstIndex(of: n.path) ?? siblings.count) + (below ? 1 : 0)
+                    siblings.insert(moving, at: min(at, siblings.count))
                     model.prefs.update { c in
                         c.sidebar.folderOrder = c.sidebar.folderOrder.filter { !siblings.contains($0) } + siblings
                     }
@@ -435,7 +448,6 @@ struct SidebarView: View {
         let same: (Config.Favorite) -> Bool = { f in f.account == fav?.account && f.box == fav?.box && f.folder == fav?.folder }
         let isFavorite = favoriteIndex != nil || prefs.config.sidebar.favorites.contains(where: same)
         let renameAction: Rename? = rename ?? (folder != nil && account != nil ? .folder(account: account!, path: folder!) : nil)
-        let settings = openSettings
         FloatingMenu.shared.show(at: point) {
             SidebarMenuView(
                 isTarget: fav != nil,
@@ -459,8 +471,7 @@ struct SidebarView: View {
                 newFolder: account.flatMap { a in favoriteIndex != nil ? nil : { newFolder(in: a, parent: folder) } },
                 delete: folder.flatMap { f in account.map { a in { confirmDelete(f, in: a) } } },
                 customize: {
-                    UserDefaults.standard.set("sidebar", forKey: "settingsTab")
-                    settings()
+                    model.openSettings(tab: "sidebar")
                 })
         }
     }
@@ -482,7 +493,7 @@ struct SidebarView: View {
             IconButton(symbol: "arrow.clockwise", help: "Check for new mail (⇧⌘N)") {
                 Task { await model.checkForMail(manual: true) }
             }
-            IconButton(symbol: "gearshape", help: "Settings (⌘,)") { openSettings() }
+            IconButton(symbol: "gearshape", help: "Settings (⌘,)") { model.openSettings() }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -606,8 +617,8 @@ struct SidebarMenuView: View {
 /// dropped on the middle of the row, or reorders beside it when dropped near the top or bottom edge of a
 /// sibling.
 struct FolderDrop: DropDelegate {
-    enum Target: Equatable { case into(String), beside(String), top(String) }
-    enum Kind { case threads([ThreadKey]), nest(String), reorder(String) }
+    enum Target: Equatable { case into(String), beside(String, below: Bool), top(String) }
+    enum Kind { case threads([ThreadKey]), nest(String), reorder(String, below: Bool) }
 
     let path: String
     let labelId: String?
@@ -631,15 +642,21 @@ struct FolderDrop: DropDelegate {
     private func kind(_ info: DropInfo) -> Kind? {
         if let t = draggedThreads, !t.isEmpty { return labelId == nil ? nil : .threads(t) }
         guard let f = draggedFolder, f != path, !path.hasPrefix(f + "/") else { return nil } // not into itself
-        let edge = info.location.y < rowHeight * 0.25 || info.location.y > rowHeight * 0.75
-        if edge && isSibling(f) { return .reorder(f) }
+        let top = info.location.y < rowHeight * 0.25, bottom = info.location.y > rowHeight * 0.75
+        if (top || bottom) && isSibling(f) { return .reorder(f, below: bottom) }
         return FolderNode.parent(f) == path ? nil : .nest(f) // already inside this one
     }
 
     func validateDrop(info: DropInfo) -> Bool { kind(info) != nil }
     func dropEntered(info: DropInfo) { update(info) }
     func dropUpdated(info: DropInfo) -> DropProposal? { update(info); return DropProposal(operation: .move) }
-    func dropExited(info: DropInfo) { if state == .into(path) || state == .beside(path) { state = nil } }
+    func dropExited(info: DropInfo) { if mine { state = nil } }
+    private var mine: Bool {
+        switch state {
+        case .into(let p), .beside(let p, _): return p == path
+        default: return false
+        }
+    }
     func performDrop(info: DropInfo) -> Bool {
         defer { state = nil; dragging = nil; MainActor.assumeIsolated { model.draggingThreads = nil } }
         guard let k = kind(info) else { return false }
@@ -650,8 +667,8 @@ struct FolderDrop: DropDelegate {
     private func update(_ info: DropInfo) {
         switch kind(info) {
         case .threads, .nest: state = .into(path)
-        case .reorder: state = .beside(path)
-        case nil: if state == .into(path) || state == .beside(path) { state = nil }
+        case .reorder(_, let below): state = .beside(path, below: below)
+        case nil: if mine { state = nil }
         }
     }
 }
@@ -680,48 +697,79 @@ struct TopLevelDrop: DropDelegate {
     }
 }
 
-/// Drag-to-reorder for sidebar rows. Each row has a drag id; a row takes drops from ids `accepts` allows,
-/// shows a full outline while something is over it, and calls `move(dragged, self)` on drop.
+/// Drag-to-reorder for sidebar rows. Each row has a drag id; a row takes drops from ids `accepts` allows.
+/// While something is over it, a line shows where it will land: above the row when the pointer is in its
+/// top half, below it in the bottom half. On drop it calls `move(dragged, self, below)`.
 private struct Reorderable: ViewModifier {
     let id: String
     @Binding var dragging: String?
+    /// "<id>|above" or "<id>|below".
     @Binding var hovering: String?
     let accepts: (String) -> Bool
-    let move: (String, String) -> Void
+    let move: (String, String, Bool) -> Void
+    @State private var height: CGFloat = 28
 
     func body(content: Content) -> some View {
         content
-            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.accent.opacity(hovering == id ? 0.8 : 0), lineWidth: 1))
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            .overlay(alignment: hovering == "\(id)|below" ? .bottom : .top) {
+                if hovering?.hasPrefix(id + "|") == true { InsertionLine().offset(y: hovering == "\(id)|below" ? 3.5 : -3.5) }
+            }
             .onDrag {
                 dragging = id
                 return NSItemProvider(object: id as NSString)
             }
-            .onDrop(of: [.plainText, .utf8PlainText, .text], delegate: Drop(id: id, dragging: $dragging, hovering: $hovering, accepts: accepts, move: move))
+            .onDrop(of: [.plainText, .utf8PlainText, .text],
+                    delegate: Drop(id: id, height: height, dragging: $dragging, hovering: $hovering, accepts: accepts, move: move))
     }
 
     struct Drop: DropDelegate {
         let id: String
+        let height: CGFloat
         @Binding var dragging: String?
         @Binding var hovering: String?
         let accepts: (String) -> Bool
-        let move: (String, String) -> Void
+        let move: (String, String, Bool) -> Void
 
+        private func below(_ info: DropInfo) -> Bool { info.location.y > height / 2 }
+        private func mark(_ info: DropInfo) {
+            let h = "\(id)|\(below(info) ? "below" : "above")"
+            if hovering != h { hovering = h }
+        }
         func validateDrop(info: DropInfo) -> Bool { dragging.map { $0 != id && accepts($0) } ?? false }
-        func dropEntered(info: DropInfo) { if validateDrop(info: info) { hovering = id } }
-        func dropExited(info: DropInfo) { if hovering == id { hovering = nil } }
-        func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+        func dropEntered(info: DropInfo) { if validateDrop(info: info) { mark(info) } }
+        func dropExited(info: DropInfo) { if hovering?.hasPrefix(id + "|") == true { hovering = nil } }
+        func dropUpdated(info: DropInfo) -> DropProposal? {
+            guard validateDrop(info: info) else { return nil }
+            mark(info)
+            return DropProposal(operation: .move)
+        }
         func performDrop(info: DropInfo) -> Bool {
             defer { dragging = nil; hovering = nil }
             guard let d = dragging, d != id, accepts(d) else { return false }
-            withAnimation(.easeOut(duration: 0.15)) { move(d, id) }
+            let b = below(info)
+            withAnimation(.easeOut(duration: 0.15)) { move(d, id, b) }
             return true
         }
     }
 }
 
+/// Where a dragged row will land: an accent line between rows, with a dot at its start.
+struct InsertionLine: View {
+    var body: some View {
+        HStack(spacing: 0) {
+            Circle().strokeBorder(Theme.accent, lineWidth: 2).frame(width: 7, height: 7)
+            Rectangle().fill(Theme.accent).frame(height: 2)
+        }
+        .frame(height: 7)
+        .padding(.horizontal, 2)
+        .allowsHitTesting(false)
+    }
+}
+
 extension View {
     func reorderable(_ id: String, dragging: Binding<String?>, hovering: Binding<String?>,
-                     accepts: @escaping (String) -> Bool, move: @escaping (String, String) -> Void) -> some View {
+                     accepts: @escaping (String) -> Bool, move: @escaping (String, String, Bool) -> Void) -> some View {
         modifier(Reorderable(id: id, dragging: dragging, hovering: hovering, accepts: accepts, move: move))
     }
 }

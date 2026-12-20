@@ -79,11 +79,12 @@ window to see its key.
 | section | keys |
 | --- | --- |
 | `privacy` | `loadRemoteContent`, `blockTrackers`, `cleanLinks`, `confirmLinks` (always/suspicious/never), `trustedSenders` |
-| `reading` | `conversations` (false: one row per email), `markReadOnOpen`, `showSnippets`, `hideQuotedText`, `newestFirst`, `expandThreads`, `darkMail` (auto, always, off) |
-| `rules` | Gmail filters, declared here and made in Gmail by post: `{"name": "DoorDash", "account": "…" (optional), "enabled": true, "when": {"from", "to", "subject", "words", "without", "hasAttachment"}, "then": {"folder" (none: Archive; every rule takes mail out of the inbox), "markRead", "star", "important", "neverSpam", "trash", "forward"}}` |
+| `reading` | `conversations` (false: one row per email), `markReadOnOpen`, `showSnippets`, `hideQuotedText`, `newestFirst`, `expandThreads`, `darkMail` (auto, always, off), `hoverActions` (buttons on a hovered email, left to right: read, archive, trash, star, spam, move) |
+| `appearance` | `mode` (dark, light, system), `accent` (coral, red, orange, amber, yellow, lime, green, mint, teal, cyan, sky, blue, indigo, violet, purple, pink, rose, sand, graphite, or `"#rrggbb"`), `icon` (night, day, solid, glow, mono), `iconColor` (`"app"` to follow the accent, or a color like `accent`) |
+| `rules` | Gmail filters, declared here and made in Gmail by post: `{"name": "DoorDash", "account": "…" (optional), "enabled": true, "when": {"from", "to", "subject", "words", "without", "hasAttachment"}, "then": {"folder" (none: Archive), "keepInInbox" (leave it in the inbox, with the folder as a label; off: out of the inbox), "markRead", "star", "important", "neverSpam", "trash", "forward"}}` |
 | `sidebar` | `favorites` (`{"box": "inbox"}`, `{"account": "…", "folder": "org/homelab", "name": "Homelab"}`), `showAllAccounts`, `allAccounts`, `boxes`, `more`, `showFolders`, `hiddenFolders`, `counts` (unread, none), `density` (compact, comfortable, spacious), `showIcons`, `showAccountColors`, `sectionTitles`, `sections` (order of favorites, allAccounts, accounts), `names` (your own names: `{"inbox": "Incoming", "more": "Other", "me@gmail.com": "personal"}`), `folderOrder`, `closedFolders`, `closedAccounts` |
 | `sending` | `undoSendSeconds` |
-| `sync` | `pollSeconds`, `pageSize`, `concurrency` |
+| `sync` | `pollSeconds` (default 15), `pageSize`, `concurrency` |
 | `notifications` | `enabled`, `detail` (full/senderOnly/none), `dockBadge`, `menuBarExtra` |
 | `keys` | `singleKey` |
 | `cache` | `enabled`, `encrypt`, `maxSizeMB`, `attachments`, `maxAttachmentMB`, `prefetch` |
