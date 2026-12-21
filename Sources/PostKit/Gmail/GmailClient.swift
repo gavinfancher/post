@@ -132,6 +132,13 @@ public enum GmailError: LocalizedError {
         return code == 401 || (code == 400 && msg.contains("invalid_grant"))
     }
 
+    /// post stopped the request itself (a newer one replaced it): not a failure, never shown.
+    public static func isCancelled(_ e: Error) -> Bool {
+        if e is CancellationError { return true }
+        let ns = e as NSError
+        return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+    }
+
     public static func isOffline(_ e: Error) -> Bool {
         if case GmailError.offline = e { return true }
         let ns = e as NSError

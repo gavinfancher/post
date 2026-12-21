@@ -196,6 +196,7 @@ final class AppModel {
     /// Shows an account's error. When Google has ended the sign-in, the account is disconnected so the
     /// sidebar offers "Sign in again" (and nothing keeps retrying with a dead token).
     private func accountFailed(_ id: String, _ error: Error) {
+        if GmailError.isCancelled(error) { return }
         if GmailError.isSignInEnded(error) { services[id] = nil }
         accountErrors[id] = error.localizedDescription
     }
@@ -795,6 +796,7 @@ final class AppModel {
                     if let token { tokens[a] = token }
                 case .failure(let e):
                     if GmailError.isOffline(e) { wentOffline = true; continue }
+                    if GmailError.isCancelled(e) { continue }
                     errors.append(multipleAccounts ? "\(a): \(e.localizedDescription)" : e.localizedDescription)
                 }
             }
