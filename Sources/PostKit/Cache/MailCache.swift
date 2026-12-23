@@ -162,14 +162,42 @@ public actor MailCache {
         return msgs.sorted { (Double($0.internalDate ?? "0") ?? 0) < (Double($1.internalDate ?? "0") ?? 0) }
     }
 
-    public func putMessages(account: String, _ msgs: [GmailMessage]) {
+    /// Which of these threads have messages here. Doesn't count as using them.
+    public func withMessages(account: String, threads: [String]) -> Set<String> {
+        var out = Set<String>()
+        for chunk in threads.chunked(500) {
+            let sql = "SELECT DISTINCT thread FROM messages WHERE account = ? AND thread IN (\(placeholders(chunk.count)))"
+            for r in (try? db.query(sql, [.text(account)] + chunk.map { .text($0) })) ?? [] { if let t = r[0].text { out.insert(t) } }
+        }
+        return out
+    }
+
+    /// The history id each of these threads was cached at, without opening the rows.
+    func histories(account: String, ids: [String]) -> [String: String] {
+        var out: [String: String] = [:]
+        for chunk in ids.chunked(500) {
+            let sql = "SELECT id, history FROM threads WHERE account = ? AND id IN (\(placeholders(chunk.count)))"
+            for r in (try? db.query(sql, [.text(account)] + chunk.map { .text($0) })) ?? [] {
+                if let id = r[0].text, let h = r[1].text { out[id] = h }
+            }
+        }
+        return out
+    }
+
+    /// Close enough to the limit that loading more ahead would only push other mail out.
+    public func isNearlyFull() -> Bool { Self.diskBytes(url) > maxBytes / 100 * 85 }
+
+    /// `asOld`: mail loaded ahead rather than opened. It counts as last used when it was sent, so when the
+    /// cache fills up the oldest goes first, and never before something you've read lately.
+    public func putMessages(account: String, _ msgs: [GmailMessage], asOld: Bool = false) {
         guard !msgs.isEmpty else { return }
         let now = Int64(Date().timeIntervalSince1970)
         _ = try? db.transaction {
             for m in msgs {
                 guard let d = seal(m) else { continue }
                 try db.query("INSERT OR REPLACE INTO messages(account, id, thread, data, size, used) VALUES(?, ?, ?, ?, ?, ?)",
-                             [.text(account), .text(m.id), .text(m.threadId), .blob(d), .int(Int64(d.count)), .int(now)])
+                             [.text(account), .text(m.id), .text(m.threadId), .blob(d), .int(Int64(d.count)),
+                              .int(asOld ? min(now, (m.internalDate.flatMap(Int64.init) ?? 0) / 1000) : now)])
             }
         }
         trimSoon()
@@ -246,6 +274,7 @@ public actor MailCache {
             _ = try? db.query("DELETE FROM \(t) WHERE account = ?", [.text(account)])
         }
         _ = try? db.query("DELETE FROM meta WHERE key = ?", [.text("history:\(account)")])
+        _ = try? db.query("DELETE FROM meta WHERE key = ?", [.text("loaded:\(account)")])
         try? db.exec("PRAGMA incremental_vacuum")
     }
 

@@ -194,6 +194,9 @@ public struct Config: Codable, Equatable, Sendable {
         /// Keep downloaded attachments too, up to `maxAttachmentMB` each.
         public var attachments = true
         public var maxAttachmentMB = 10
+        /// Load mail from the last this many days ahead of time, in the background (0 = none, only what you
+        /// open or scroll to). Stops before the cache is full.
+        public var loadDays = 30
         /// After a list loads, fetch this many unread conversations ahead of time (0 = only the next one you'll open).
         public var prefetch = 5
     }
@@ -243,6 +246,7 @@ public struct Config: Codable, Equatable, Sendable {
         c.sending.undoSendSeconds = min(60, max(0, c.sending.undoSendSeconds))
         c.cache.maxSizeMB = min(100_000, max(16, c.cache.maxSizeMB))
         c.cache.maxAttachmentMB = min(100, max(0, c.cache.maxAttachmentMB))
+        c.cache.loadDays = min(3650, max(0, c.cache.loadDays))
         c.cache.prefetch = min(50, max(0, c.cache.prefetch))
         var acts = Set<HoverAction>()
         c.reading.hoverActions = Array(c.reading.hoverActions.filter { acts.insert($0).inserted }.prefix(5))

@@ -65,6 +65,8 @@ final class AppModel {
     var cacheError: String?
     /// True while the network couldn't be reached and what's shown came from the cache.
     var offline = false
+    /// Loads recent mail ahead of time; the sidebar's status bar shows how far along it is.
+    let loader = MailLoader()
     private var prefetchTask: Task<Void, Never>?
     private var labelRefresh: [String: Set<String>] = [:]
     private var labelRefreshTask: Task<Void, Never>?
@@ -90,7 +92,16 @@ final class AppModel {
     private(set) var mailbox: Mailbox = .unifiedInbox
     private(set) var threads: [ThreadSummary] = []
     var loading = false
-    var loadingMore = false
+    private(set) var loadingMore = false
+    /// Why the next page didn't load, until it does.
+    private(set) var loadMoreError: String?
+    /// Mail that's loaded but can't be shown yet: another account's list doesn't reach back that far, so
+    /// there'd be a hole in the list above it (`MailSync.merge`).
+    @ObservationIgnored private var waiting: [ThreadSummary] = []
+    /// The oldest mail loaded for each account that has more.
+    @ObservationIgnored private var pageEnds: [String: Date] = [:]
+    /// Changes when the list starts over, so the bottom of the list knows to ask for more again.
+    private(set) var listStamp = 0
     var listError: String?
     private var pageTokens: [String: String] = [:]
     private var listGeneration = 0
@@ -270,6 +281,7 @@ final class AppModel {
         await list
         for a in ids { syncRules(a) }
         startPolling()
+        loadAhead()
         if !isDemo { Notifier.requestPermission(enabled: config.notifications.enabled) }
     }
 
@@ -302,13 +314,13 @@ final class AppModel {
         if old.sync.pollSeconds != new.sync.pollSeconds, pollTask != nil { startPolling() }
         if old.reading.conversations != new.reading.conversations { Task { await switchListMode() } }
         if old.notifications.dockBadge != new.notifications.dockBadge { updateBadge() }
-        if old.cache != new.cache, started { openCache() }
+        if old.cache != new.cache, started { openCache(); loadAhead() }
         if old.rules != new.rules, started {
             for a in accounts.map(\.id) { syncRules(a, previous: old.rules) }
         }
         if old.accounts.map(\.id) != new.accounts.map(\.id), started, !isDemo {
             connectAccounts()
-            Task { await reload() }
+            Task { await reload(); loadAhead() }
         }
     }
 
@@ -331,11 +343,25 @@ final class AppModel {
         threads = []
         selection = []
         detail = nil
+        waiting = []
         reindex()
         await reload()
+        loadAhead()
+    }
+
+    /// Loads recent mail (`cache.loadDays`) that isn't here yet, in the background, for these accounts or all.
+    private func loadAhead(_ only: Set<String>? = nil) {
+        guard let cache else { return }
+        for a in accounts.map(\.id) where only?.contains(a) ?? true {
+            guard let s = services[a] else { continue }
+            loader.load(a, from: s, into: cache, days: config.cache.loadDays, concurrency: min(4, max(1, config.sync.concurrency / 2))) { [weak self] in
+                self?.refreshCacheStats()
+            }
+        }
     }
 
     private func openCache() {
+        loader.stop()
         cache = nil
         cacheError = nil
         guard config.cache.enabled else {
@@ -422,6 +448,7 @@ final class AppModel {
             await reload()
             syncRules(id) // on a new machine: the config's rules go into Gmail here
             startPolling()
+            loadAhead([id])
             Notifier.requestPermission(enabled: config.notifications.enabled)
             show(accounts.count > 1 || config.account(id)?.rulesImported == true ? "Signed in to \(email)." : "Added \(email).")
         } catch {
@@ -436,6 +463,7 @@ final class AppModel {
             await OAuth.revoke(token: tokens.refreshToken)
         }
         OAuthTokens.remove(for: a.email)
+        loader.stop(id)
         services[id] = nil
         labels[id] = nil
         historyIds[id] = nil
@@ -773,24 +801,34 @@ final class AppModel {
             loading = true
             if activeSearch == nil, let cache {
                 var cached: [ThreadSummary] = []
+                var ends: [String: Date] = [:]
                 let key = listCacheKey
-                for a in accts { cached += await cache.cachedPage(account: a, key: key) ?? [] }
-                if gen == listGeneration, !cached.isEmpty { setThreads(cached) }
+                for a in accts {
+                    let page = await cache.cachedPage(account: a, key: key) ?? []
+                    cached += page
+                    if page.count >= config.sync.pageSize { ends[a] = page.map(\.date).min() } // there's likely more
+                }
+                if gen == listGeneration, !cached.isEmpty { pageTokens = [:]; pageEnds = ends; setThreads(cached) }
             }
         }
+        // A quiet refresh goes as far down as the list already does (plus some for new mail), so mail
+        // arriving while you're scrolled down doesn't send you back to the first page.
+        let loaded = silent ? Dictionary(grouping: threads + waiting, by: \.key.accountId).mapValues(\.count) : [:]
         var merged: [ThreadSummary] = []
         var tokens: [String: String] = [:]
+        var ends: [String: Date] = [:]
         var errors: [String] = []
         var wentOffline = false
         await withTaskGroup(of: (String, Result<([ThreadSummary], String?), Error>).self) { g in
             for a in accts {
-                g.addTask { (a, await self.fetchPage(account: a, token: nil)) }
+                let deep = (loaded[a] ?? 0) > config.sync.pageSize ? loaded[a]! + 20 : nil
+                g.addTask { (a, await self.fetchPage(account: a, token: nil, atLeast: deep)) }
             }
             for await (a, r) in g {
                 switch r {
                 case .success(let (rows, token)):
                     merged += rows
-                    if let token { tokens[a] = token }
+                    if let token { tokens[a] = token; ends[a] = rows.map(\.date).min() ?? Date() }
                 case .failure(let e):
                     if GmailError.isOffline(e) { wentOffline = true; continue }
                     if GmailError.isCancelled(e) { continue }
@@ -802,11 +840,16 @@ final class AppModel {
         loading = false
         offline = wentOffline
         if wentOffline && merged.isEmpty && !threads.isEmpty {
-            // Keep showing the cached list rather than an empty one.
+            // Keep showing the cached list rather than an empty one, and all of it: no more is coming.
+            pageEnds = [:]
+            setThreads(threads + waiting)
             return
         }
-        setThreads(merged)
         pageTokens = tokens
+        pageEnds = ends
+        loadMoreError = nil
+        listStamp += 1
+        setThreads(merged)
         listError = errors.isEmpty ? nil : errors.joined(separator: "\n")
         selection = selection.filter { k in threadIndex[k] != nil }
         if let d = detail, threadIndex[d.key] != nil {
@@ -817,30 +860,46 @@ final class AppModel {
 
     var hasMore: Bool { !pageTokens.isEmpty }
 
-    func loadMore() async {
+    /// Loads older mail until there's a good screenful more to show. Only the accounts holding the list
+    /// back are asked, so every one of them reaches the same date before anything older appears.
+    func loadMore() {
         guard !loadingMore, hasMore else { return }
         loadingMore = true
-        defer { loadingMore = false }
-        let gen = listGeneration
-        var more: [ThreadSummary] = []
-        var tokens: [String: String] = [:]
-        await withTaskGroup(of: (String, Result<([ThreadSummary], String?), Error>).self) { g in
-            for (a, t) in pageTokens { g.addTask { (a, await self.fetchPage(account: a, token: t)) } }
-            for await (a, r) in g {
-                if case .success(let (rows, next)) = r {
-                    more += rows
-                    if let next { tokens[a] = next }
+        loadMoreError = nil
+        Task {
+            defer { loadingMore = false }
+            let gen = listGeneration
+            let goal = threads.count + 40
+            while hasMore, threads.count < goal {
+                let next = MailSync.behind(pageEnds).compactMap { a in pageTokens[a].map { (a, $0) } }
+                var more: [ThreadSummary] = []
+                var tokens = pageTokens, ends = pageEnds
+                var failure: Error?
+                await withTaskGroup(of: (String, Result<([ThreadSummary], String?), Error>).self) { g in
+                    for (a, t) in next { g.addTask { (a, await self.fetchPage(account: a, token: t)) } }
+                    for await (a, r) in g {
+                        switch r {
+                        case .success(let (rows, token)):
+                            more += rows
+                            tokens[a] = token
+                            ends[a] = token == nil ? nil : rows.map(\.date).min() ?? ends[a]
+                        case .failure(let e): failure = e // its place is kept, to try again
+                        }
+                    }
                 }
+                guard gen == listGeneration else { return }
+                pageTokens = tokens
+                pageEnds = ends
+                let have = Set((threads + waiting).map(\.key))
+                setThreads(threads + waiting + more.filter { !have.contains($0.key) })
+                if let failure { loadMoreError = failure.localizedDescription; return }
             }
         }
-        guard gen == listGeneration else { return }
-        setThreads(threads + more.filter { threadIndex[$0.key] == nil })
-        pageTokens = tokens
     }
 
     /// One page for one account: the list (ids and history ids), then metadata only for threads that
-    /// aren't cached at that history id.
-    private func fetchPage(account: String, token: String?) async -> Result<([ThreadSummary], String?), Error> {
+    /// aren't cached at that history id. `atLeast` asks for that many rows, over as few requests as it takes.
+    private func fetchPage(account: String, token: String?, atLeast: Int? = nil) async -> Result<([ThreadSummary], String?), Error> {
         guard let s = services[account] else { return .success(([], nil)) }
         let cache = self.cache
         let box = mailbox
@@ -855,19 +914,28 @@ final class AppModel {
         if unreadOnly { query = [query, "is:unread"].compactMap { $0 }.joined(separator: " ") }
         let listKey = token == nil && activeSearch == nil ? listCacheKey : nil
         do {
-            let page = try await MailSync.page(s, cache: cache, account: account, labelIds: labelIds, query: query, pageToken: token,
-                                               pageSize: config.sync.pageSize, concurrency: config.sync.concurrency, listKey: listKey)
-            for r in page.fetched { remember(r.senders + r.recipients) }
-            return .success((page.rows, page.nextPageToken))
+            let size = config.sync.pageSize
+            var rows: [ThreadSummary] = []
+            var next = token
+            repeat {
+                let page = try await MailSync.page(s, cache: cache, account: account, labelIds: labelIds, query: query, pageToken: next,
+                                                   pageSize: min(500, max(size, (atLeast ?? 0) - rows.count)), concurrency: config.sync.concurrency,
+                                                   listKey: rows.isEmpty ? listKey : nil, keep: size)
+                for r in page.fetched { remember(r.senders + r.recipients) }
+                rows += page.rows
+                next = page.nextPageToken
+                if page.rows.isEmpty { break }
+            } while next != nil && rows.count < (atLeast ?? 0)
+            return .success((rows, next))
         } catch {
             return .failure(error)
         }
     }
 
-    /// Sets the list, and the index and day groups that go with it, once (not on every render).
+    /// Sets the list, and the index and day groups that go with it, once (not on every render). Rows older
+    /// than an account that isn't loaded that far yet are held in `waiting`.
     private func setThreads(_ list: [ThreadSummary]) {
-        let sorted = list.sorted { $0.date > $1.date }
-        threads = sorted
+        (threads, waiting) = MailSync.merge(list, ends: pageEnds)
         reindex()
     }
 
@@ -1289,7 +1357,7 @@ final class AppModel {
         guard let cache, !rows.isEmpty else { return }
         let listKey = listCacheKey, search = activeSearch
         let byAccount = Dictionary(grouping: rows, by: \.key.accountId)
-        let current = Dictionary(grouping: threads, by: \.key.accountId)
+        let current = Dictionary(grouping: threads + waiting, by: \.key.accountId)
         Task {
             for (a, rs) in byAccount {
                 await cache.putSummaries(account: a, rs.map { ($0, nil) })
@@ -1376,6 +1444,8 @@ final class AppModel {
                 else { accountFailed(a, error) }
             }
         }
+        let due = changed.union(accounts.map(\.id).filter(loader.wantsRetry))
+        if !due.isEmpty, !offline { loadAhead(due) }
         guard !changed.isEmpty else { return }
         if manual || mailbox.accountId == nil || changed.contains(mailbox.accountId ?? "") {
             await reload(silent: true)

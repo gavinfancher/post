@@ -19,7 +19,7 @@ struct SetupView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     PixelArt(rows: PixelArt.envelope, size: 44)
                     Text("post").font(.system(size: 28, weight: .semibold)).foregroundStyle(Theme.text)
-                    Text("A quiet Gmail client that talks to Google and nobody else. No servers in between, nothing kept on disk, remote images and trackers blocked until you say otherwise.")
+                    Text("A quiet Gmail client that talks to Google and nobody else. No servers in between, mail kept on this Mac is encrypted, remote images and trackers blocked until you say otherwise.")
                         .font(.system(size: 14)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -64,7 +64,17 @@ struct SetupView: View {
 
                 }
 
-                step(simple ? 1 : 2, simple ? "Sign in to Gmail" : "Add your Gmail account", done: model.hasAccounts) {
+                step(simple ? 1 : 2, "Choose how much mail to load", done: false) {
+                    @Bindable var prefs = model.prefs
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("After you sign in, post downloads your recent mail in the background, newest first, so it opens at once. Anything older loads as you scroll. It's encrypted on this Mac, and you can change this in Settings › Storage.")
+                            .fixedSize(horizontal: false, vertical: true)
+                        Segmented(options: LoadPeriod.choices, selection: $prefs.cacheLoadDays)
+                            .fixedSize()
+                    }
+                }
+
+                step(simple ? 2 : 3, simple ? "Sign in to Gmail" : "Add your Gmail account", done: model.hasAccounts) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Your browser opens Google's sign-in page. post asks to read, send and organize your mail, and to manage your Gmail filters (that's how rules run; untick it if you don't want rules). It can move mail to Trash but can't delete it for good, and it can't see your contacts.")
                             .fixedSize(horizontal: false, vertical: true)
@@ -129,6 +139,7 @@ struct SetupView: View {
                 content()
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(18)
         .background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.panel))
         .overlay(RoundedRectangle(cornerRadius: Theme.radius).strokeBorder(Theme.border, lineWidth: 1))

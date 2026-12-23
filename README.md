@@ -87,7 +87,7 @@ window to see its key.
 | `sync` | `pollSeconds` (default 15), `pageSize`, `concurrency` |
 | `notifications` | `enabled`, `detail` (full/senderOnly/none), `dockBadge`, `menuBarExtra` |
 | `keys` | `singleKey` |
-| `cache` | `enabled`, `encrypt`, `maxSizeMB`, `attachments`, `maxAttachmentMB`, `prefetch` |
+| `cache` | `enabled`, `encrypt`, `maxSizeMB`, `attachments`, `maxAttachmentMB`, `loadDays` (load this many days of mail ahead; default 30, 0 for none), `prefetch` |
 | `accounts` | a list of `{email, color, name, signature}` |
 
 The same binary is also a command-line tool (`make cli` links it to `~/.local/bin/post`):
@@ -121,6 +121,8 @@ How it stays fast and cheap:
   always come from the server.
 - **Polling is one history request per account.** Only the labels a change touched are recounted.
   At launch, history since the last run replaces a full label refresh.
+- **Loading ahead**: the last `cache.loadDays` days download in the background, newest first, and pick up
+  where they left off. It stops at 85% of `maxSizeMB`. The sidebar shows how far along it is.
 - **Prefetch**: the top unread conversations, and the one below whatever you open.
 - **Partial responses** (`fields=`) on every call, gzip, HTTP/2, bounded concurrency
   (`sync.concurrency`), backoff on 429/5xx.

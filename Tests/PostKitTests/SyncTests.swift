@@ -85,6 +85,72 @@ final class CountingService: MailService, @unchecked Sendable {
         #expect(await cache.cachedPage(account: me, key: "box:inbox")?.map(\.key) == cold.rows.map(\.key))
     }
 
+    func row(_ account: String, daysAgo: Double) -> ThreadSummary {
+        ThreadSummary(key: ThreadKey(accountId: account, threadId: "\(account)\(daysAgo)"), subject: "", snippet: "",
+                      date: Date(timeIntervalSince1970: 1_800_000_000 - daysAgo * 86_400), senders: [], recipients: [],
+                      messageCount: 1, labelIds: [], hasAttachments: false, hasDraft: false)
+    }
+
+    @Test func mergedListNeverHasAHoleInIt() {
+        // A busy account loaded back 3 days, with more to come; a quiet one back 200, also with more.
+        let busy = [0, 1, 2, 3].map { row("busy", daysAgo: $0) }, quiet = [2.5, 90, 200].map { row("quiet", daysAgo: $0) }
+        var ends = ["busy": busy.last!.date, "quiet": quiet.last!.date]
+        var m = MailSync.merge(quiet + busy, ends: ends)
+        #expect(m.shown.map(\.key.threadId) == ["busy0.0", "busy1.0", "busy2.0", "quiet2.5", "busy3.0"])
+        #expect(m.waiting.map(\.key.threadId) == ["quiet90.0", "quiet200.0"])
+        #expect(MailSync.behind(ends) == ["busy"]) // only the one holding the list back loads next
+
+        ends["busy"] = nil // it has no more: now the quiet one's older mail can follow
+        m = MailSync.merge(quiet + busy, ends: ends)
+        #expect(m.shown.count == 7 && m.waiting.isEmpty)
+        #expect(MailSync.merge(quiet + busy, ends: [:]).waiting.isEmpty)
+        #expect(MailSync.behind([:]).isEmpty)
+    }
+
+    @Test(arguments: [false, true]) func loadsAheadOnceAndPicksUpWhereItStopped(oneRowPerEmail: Bool) async throws {
+        let (_, s, cache, url) = try setup()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let service: MailService = oneRowPerEmail ? MessageModeService(s) : s
+        let get = oneRowPerEmail ? "messages.get" : "threads.get.full"
+        func load(_ since: Date) async throws -> MailSync.Download {
+            try await MailSync.download(service, cache: cache, account: me, since: since, concurrency: 3,
+                                        rowsNeverChange: oneRowPerEmail) { _ in }
+        }
+        let recent = try await load(Date().addingTimeInterval(-86_400))
+        #expect(recent.complete && recent.done > 0)
+        #expect(await s.counter.get(get) == recent.total)
+
+        await s.counter.reset()
+        let all = try await load(.distantPast)
+        #expect(all.complete && all.total > recent.total)
+        #expect(await s.counter.get(get) == all.total - recent.total) // only what wasn't there
+
+        await s.counter.reset()
+        #expect(try await load(.distantPast).complete)
+        #expect(await s.counter.total == 1) // nothing missing: just the list
+        #expect(await cache.stats().threads == all.total)
+    }
+
+    @Test func loadingAheadStopsBeforeTheCacheIsFull() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("post-sync-\(UUID().uuidString)/mail.sqlite")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        var cfg = Config.Cache()
+        cfg.maxSizeMB = 0
+        let cache = try MailCache(url: url, config: cfg, ephemeralKey: true)
+        let d = try await MailSync.download(DemoMailService(email: me, seed: .personal), cache: cache, account: me,
+                                            since: .distantPast, concurrency: 3, rowsNeverChange: false) { _ in }
+        #expect(d.full && !d.complete && d.done == 0)
+    }
+
+    @Test func aLongRefreshStillKeepsAShortFirstPage() async throws {
+        let (_, s, cache, url) = try setup()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let long = try await MailSync.page(s, cache: cache, account: me, labelIds: ["INBOX"], query: nil, pageToken: nil,
+                                           pageSize: 40, concurrency: 4, listKey: "box:inbox", keep: 3)
+        #expect(long.rows.count > 3)
+        #expect(await cache.cachedPage(account: me, key: "box:inbox")?.map(\.key) == long.rows.prefix(3).map(\.key))
+    }
+
     @Test func onlyChangedThreadsRefetch() async throws {
         let (demo, s, cache, url) = try setup()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

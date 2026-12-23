@@ -116,13 +116,21 @@ struct ThreadListView: View {
                             }
                         }
                         if model.hasMore {
-                            HStack {
-                                Spacer()
-                                ProgressView().controlSize(.small)
-                                Spacer()
+                            VStack(spacing: 8) {
+                                if let e = model.loadMoreError {
+                                    Text("Couldn't load older mail. \(e)").font(.system(size: 12)).foregroundStyle(Theme.muted)
+                                        .multilineTextAlignment(.center)
+                                    Button("Try again") { model.loadMore() }.buttonStyle(QuietButtonStyle())
+                                } else {
+                                    ProgressView().controlSize(.small)
+                                }
                             }
+                            .frame(maxWidth: .infinity)
                             .padding(14)
-                            .onAppear { Task { await model.loadMore() } }
+                            // Runs when it scrolls into view, and again if it's still in view after a page.
+                            .task(id: "\(model.listStamp) \(model.loadingMore)") {
+                                if model.loadMoreError == nil { model.loadMore() }
+                            }
                         }
                     }
                     .padding(.bottom, 12)

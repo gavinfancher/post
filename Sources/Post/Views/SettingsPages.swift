@@ -216,6 +216,19 @@ struct KeysSettings: View {
     }
 }
 
+/// How far back to load mail ahead of time.
+enum LoadPeriod {
+    static let choices: [(value: Int, label: String)] = [
+        (0, "Nothing"), (7, "Week"), (30, "Month"), (90, "3 months"), (180, "6 months"), (365, "Year"),
+    ]
+
+    /// The choices, plus a number of days set by hand in the config file.
+    static func options(including days: Int) -> [(value: Int, label: String)] {
+        let all = choices.map { $0.value == 0 ? (0, "Don't load ahead") : $0 }
+        return all.contains { $0.0 == days } ? all : all + [(days, "\(days) days")]
+    }
+}
+
 struct CacheSettings: View {
     @Environment(AppModel.self) private var model
 
@@ -228,8 +241,14 @@ struct CacheSettings: View {
                 SwitchRow(label: "Encrypt it", key: "cache.encrypt", isOn: $prefs.cacheEncrypt, disabled: off)
                 SwitchRow(label: "Keep attachments too (up to \(prefs.config.cache.maxAttachmentMB) MB each)", key: "cache.attachments",
                           isOn: $prefs.cacheAttachments, disabled: off)
-                ChoiceRow(label: "Download ahead", key: "cache.prefetch", value: $prefs.cachePrefetch,
+                ChoiceRow(label: "Load mail from the last", key: "cache.loadDays", value: $prefs.cacheLoadDays,
+                          options: LoadPeriod.options(including: prefs.cacheLoadDays), disabled: off)
+                ChoiceRow(label: "Unread mail to keep ready", key: "cache.prefetch", value: $prefs.cachePrefetch,
                           options: [(0, "Only the next conversation")] + [3, 5, 10, 20].map { ($0, "Top \($0) unread") }, disabled: off)
+            }
+            if model.loader.full, !off {
+                Notice(tone: .info, symbol: "internaldrive",
+                       text: "Loading stopped because the space for mail is nearly full. Pick a bigger size to load the rest.") { EmptyView() }
             }
             SizeTiers(off: off)
             Card(title: "On disk") {

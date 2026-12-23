@@ -15,9 +15,10 @@ public enum MailSync {
         public var fetched: [ThreadSummary]
     }
 
-    /// One page of a mailbox for one account. Pass `listKey` to remember it as that box's first page.
+    /// One page of a mailbox for one account. Pass `listKey` to remember it as that box's
+    /// first page (its first `keep` rows, when the page is a longer one).
     public static func page(_ s: MailService, cache: MailCache?, account: String, labelIds: [String], query: String?,
-                            pageToken: String?, pageSize: Int, concurrency: Int, listKey: String?) async throws -> Page {
+                            pageToken: String?, pageSize: Int, concurrency: Int, listKey: String?, keep: Int? = nil) async throws -> Page {
         let list = try await s.listThreads(labelIds: labelIds, query: query, pageToken: pageToken, max: pageSize)
         let refs = list.threads ?? []
         let known = await cache?.summaries(account: account, ids: refs.map(\.id)) ?? [:]
@@ -36,7 +37,7 @@ public enum MailSync {
         let rows = refs.compactMap { byId[$0.id] ?? known[$0.id]?.summary }
         if let cache {
             await cache.putSummaries(account: account, fresh)
-            if let listKey { await cache.putList(account: account, key: listKey, ids: rows.map(\.key.threadId)) }
+            if let listKey { await cache.putList(account: account, key: listKey, ids: rows.prefix(keep ?? rows.count).map(\.key.threadId)) }
         }
         return Page(rows: rows, nextPageToken: list.nextPageToken, fetched: fresh.map(\.0))
     }

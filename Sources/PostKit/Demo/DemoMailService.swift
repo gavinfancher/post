@@ -160,6 +160,9 @@ public actor DemoMailService: MailService {
             return !matches(t, msgs, labels)
         }
         if let id = perMessage[term] { return msgs.contains { ($0.labelIds ?? []).contains(id) } }
+        if term.hasPrefix("after:"), let t = Double(term.dropFirst(6)) {
+            return msgs.contains { MessageParser.date(of: $0).timeIntervalSince1970 > t }
+        }
         switch term {
         case "in:inbox": return labels.contains(Gmail.inbox)
         case "is:unread": return labels.contains(Gmail.unread)

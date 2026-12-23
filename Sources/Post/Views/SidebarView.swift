@@ -476,7 +476,19 @@ struct SidebarView: View {
         }
     }
 
+    /// What post is doing: loading mail ahead (how much, and a bar), checking, offline, or up to date.
     private var footer: some View {
+        let load = model.disconnectedCount > 0 || model.offline ? nil : model.loader.overall
+        return VStack(spacing: 6) {
+            if let load { LoadBar(done: load.done, total: load.total).padding(.top, 2) }
+            footerRow(load)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .overlay(alignment: .top) { Rectangle().fill(Theme.border).frame(height: 1) }
+    }
+
+    private func footerRow(_ load: MailLoader.Progress?) -> some View {
         HStack(spacing: 6) {
             if model.isDemo {
                 Text("DEMO").font(Theme.mono(10, .semibold)).tracking(1.5).foregroundStyle(Theme.accent)
@@ -484,20 +496,49 @@ struct SidebarView: View {
                     .background(RoundedRectangle(cornerRadius: 4).fill(Theme.accentSoft))
                     .fixedSize()
             }
-            Text(model.disconnectedCount > 0 ? "not signed in" : model.loading ? "checking…" : "up to date")
+            if let load {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("loading mail").foregroundStyle(Theme.muted)
+                    Text("\(load.done.formatted()) of \(load.total.formatted())").foregroundStyle(Theme.faint)
+                }
                 .font(Theme.mono(10.5))
-                .foregroundStyle(Theme.faint)
+                .monospacedDigit()
                 .lineLimit(1)
-                .fixedSize()
+                .help("Loading your recent mail, newest first. Choose how far back in Settings › Storage.")
+            } else {
+                Text(model.disconnectedCount > 0 ? "not signed in" : model.offline ? "offline" : model.loading ? "checking…" : "up to date")
+                    .font(Theme.mono(10.5))
+                    .foregroundStyle(Theme.faint)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
             Spacer(minLength: 0)
             IconButton(symbol: "arrow.clockwise", help: "Check for new mail (⇧⌘N)") {
                 Task { await model.checkForMail(manual: true) }
             }
             IconButton(symbol: "gearshape", help: "Settings (⌘,)") { model.openSettings() }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .overlay(alignment: .top) { Rectangle().fill(Theme.border).frame(height: 1) }
+    }
+}
+
+/// A thin progress bar.
+struct LoadBar: View {
+    let done: Int
+    let total: Int
+
+    var body: some View {
+        let part = total > 0 ? min(1, Double(done) / Double(total)) : 0
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Theme.panel2)
+                Capsule().fill(Theme.accent).frame(width: max(4, g.size.width * part))
+            }
+        }
+        .frame(height: 4)
+        .animation(.easeOut(duration: 0.3), value: part)
+        .accessibilityElement()
+        .accessibilityLabel("Loading mail")
+        .accessibilityValue("\(Int(part * 100)) percent")
     }
 }
 

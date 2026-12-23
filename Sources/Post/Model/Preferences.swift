@@ -133,6 +133,7 @@ final class Preferences {
     var cacheEncrypt: Bool { get { config.cache.encrypt } set { update { $0.cache.encrypt = newValue } } }
     var cacheMaxSizeMB: Int { get { config.cache.maxSizeMB } set { update { $0.cache.maxSizeMB = newValue } } }
     var cacheAttachments: Bool { get { config.cache.attachments } set { update { $0.cache.attachments = newValue } } }
+    var cacheLoadDays: Int { get { config.cache.loadDays } set { update { $0.cache.loadDays = newValue } } }
     var cachePrefetch: Int { get { config.cache.prefetch } set { update { $0.cache.prefetch = newValue } } }
 
     /// How to show mail from this address: its own setting, else the one for everyone.
