@@ -51,7 +51,7 @@ public struct Config: Codable, Equatable, Sendable {
         /// Open every message in a conversation, one under another, instead of folding older ones away.
         public var expandThreads = true
         /// How HTML mail is shown. auto: mostly-text mail in post's dark colors, designed mail (its own
-        /// backgrounds) as sent. always: designed mail inverted too. off: all mail as sent.
+        /// backgrounds) as sent. always: designed mail darkened too. off: all mail as sent.
         public var darkMail: DarkMail = .auto
         /// Senders shown their own way instead, by address: `{"news@example.com": "always"}`. The sun and
         /// moon button on an email sets it.

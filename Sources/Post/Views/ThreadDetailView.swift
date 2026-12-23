@@ -567,7 +567,8 @@ struct MessageCard: View {
             if bodyEmpty {
                 Text("(no text)").font(.system(size: 12.5)).foregroundStyle(Theme.faint)
             } else {
-                EmailWebView(html: r.html, allowRemote: model.remoteAllowed(m), height: $height) { i in
+                EmailWebView(html: r.html, allowRemote: model.remoteAllowed(m),
+                             dark: r.isDark && ThemeState.shared.mailColors.dark, height: $height) { i in
                     guard i < r.info.links.count else { return }
                     model.handleLink(r.info.links[i], in: m)
                 }

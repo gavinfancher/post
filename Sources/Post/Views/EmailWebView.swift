@@ -10,6 +10,8 @@ import WebKit
 struct EmailWebView: NSViewRepresentable {
     let html: String
     let allowRemote: Bool
+    /// Shown on a dark background: black logos are made light.
+    let dark: Bool
     @Binding var height: CGFloat
     let onLink: (Int) -> Void
 
@@ -56,6 +58,7 @@ struct EmailWebView: NSViewRepresentable {
 
     static func dismantleNSView(_ web: PassthroughWebView, coordinator: Coordinator) {
         coordinator.timers.forEach { $0.invalidate() }
+        coordinator.logos?.cancel()
         web.navigationDelegate = nil
         web.stopLoading()
     }
@@ -66,6 +69,7 @@ struct EmailWebView: NSViewRepresentable {
         var loaded: String?
         var remote = false
         var timers: [Timer] = []
+        var logos: Task<Void, Never>?
         weak var web: WKWebView?
 
         init(_ parent: EmailWebView) { self.parent = parent }
@@ -74,6 +78,7 @@ struct EmailWebView: NSViewRepresentable {
             // Measurements still pending for the last email would size this one wrongly.
             timers.forEach { $0.invalidate() }
             timers = []
+            logos?.cancel()
             self.web = web
             loaded = html
             web.loadHTMLString(html, baseURL: nil)
@@ -97,6 +102,13 @@ struct EmailWebView: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             measure(webView)
+            if parent.dark {
+                let doc = loaded, remote = remote
+                logos?.cancel()
+                logos = Task { [weak self] in
+                    await LogoLightener.run(webView, allowRemote: remote) { self?.loaded == doc }
+                }
+            }
             timers.forEach { $0.invalidate() }
             // Images and fonts settle after the first layout.
             timers = [0.15, 0.5, 1.2, 3].map { delay in

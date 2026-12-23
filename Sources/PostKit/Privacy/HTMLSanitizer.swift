@@ -26,6 +26,8 @@ public struct SanitizeOptions: Sendable {
     public var cleanLinks: Bool
     /// `cid:` → `data:` URI, for images that came with the message.
     public var inlineImages: [String: String]
+    /// Turns the mail's own colors dark.
+    var darken: DarkColors?
 
     public init(allowRemote: Bool = false, blockTrackers: Bool = true, cleanLinks: Bool = true, inlineImages: [String: String] = [:]) {
         self.allowRemote = allowRemote; self.blockTrackers = blockTrackers; self.cleanLinks = cleanLinks
@@ -116,7 +118,8 @@ public enum HTMLSanitizer {
 
             case .raw(let name, let r):
                 if name == "style", inStyle {
-                    out += cleanCSS(tz.string(r), allowRemote: options.allowRemote, blocked: &blocked)
+                    let css = cleanCSS(tz.string(r), allowRemote: options.allowRemote, blocked: &blocked)
+                    out += (options.darken?.css(css) ?? css)
                         .replacingOccurrences(of: "<", with: "\\3c ")
                 }
 
@@ -145,7 +148,10 @@ public enum HTMLSanitizer {
                 for a in attrs {
                     let v = values[a.name] ?? ""
                     if a.name == "style" {
-                        kept.append(("style", cleanCSS(v, allowRemote: options.allowRemote, blocked: &blocked)))
+                        let css = cleanCSS(v, allowRemote: options.allowRemote, blocked: &blocked)
+                        kept.append(("style", options.darken?.css(css) ?? css))
+                    } else if let dark = options.darken, a.name == "bgcolor" || a.name == "color" {
+                        kept.append((a.name, dark.attribute(v, a.name == "color" ? .text : .background)))
                     } else if allowedAttrs.contains(a.name) || a.name.hasPrefix("aria-") {
                         kept.append((a.name, v))
                     }

@@ -141,6 +141,14 @@ import Testing
         #expect(!EmailDocument.isDesigned(##"<td style="background:transparent">"##))
     }
 
+    @Test func tablesKeepTheirPaddingAndCorners() {
+        for (html, designed) in [(text, false), (newsletter, true)] {
+            let page = EmailDocument.render(html: html, text: nil, options: .init(sanitize: SanitizeOptions())).html
+            #expect(!page.contains("border-collapse")) // it would switch both off
+            #expect(page.contains(EmailDocument.fullWidthCSS) == designed)
+        }
+    }
+
     @Test func autoDrawsTextMailDarkAndLeavesNewslettersAlone() {
         func render(_ html: String, _ d: Config.DarkMail) -> EmailDocument.Rendered {
             EmailDocument.render(html: html, text: nil, options: .init(sanitize: SanitizeOptions(), dark: d))
@@ -148,8 +156,8 @@ import Testing
         #expect(render(text, .auto).isDark)
         #expect(render(text, .auto).html.contains("#161817"))
         #expect(!render(newsletter, .auto).isDark)
-        #expect(!render(newsletter, .auto).html.contains("invert("))
-        #expect(render(newsletter, .always).html.contains("invert("))
+        #expect(render(newsletter, .auto).html.contains("#13315c"))
+        #expect(!render(newsletter, .always).html.contains("filter:")) // pictures are never recolored
         #expect(render(newsletter, .always).isDark)
         #expect(!render(text, .off).isDark)
     }

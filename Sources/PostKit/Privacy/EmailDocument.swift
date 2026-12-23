@@ -19,7 +19,7 @@ public enum EmailDocument {
     /// The colors of post's theme, as CSS values.
     public struct Colors: Sendable, Equatable {
         public var background, text, muted, border, link, selection: String
-        /// A dark theme. In a light one, designed mail is never inverted.
+        /// A dark theme. In a light one, designed mail is never darkened.
         public var dark: Bool
         public init(background: String, text: String, muted: String, border: String, link: String, selection: String, dark: Bool) {
             self.background = background; self.text = text; self.muted = muted; self.border = border
@@ -36,7 +36,7 @@ public enum EmailDocument {
         public var info: SanitizedHTML
         public var isPlain: Bool
         public var hasQuotedText: Bool
-        /// Shown dark: mostly-text HTML in post's colors, or designed mail inverted.
+        /// Shown dark: mostly-text HTML in post's colors, or designed mail darkened.
         public var isDark: Bool = false
         /// The sender gave it backgrounds of its own: a newsletter or a receipt.
         public var isDesigned: Bool = false
@@ -54,23 +54,28 @@ public enum EmailDocument {
     static func renderHTML(_ raw: String, options: Options) -> Rendered {
         // The sanitizer drops the mail's own <html>, <head> and <body> and keeps its <style> blocks
         // in place, so the whole document goes in as it came.
-        let info = HTMLSanitizer.sanitize(raw, options: options.sanitize)
+        var info = HTMLSanitizer.sanitize(raw, options: options.sanitize)
         let hasQuotes = info.hasQuotedText
         // Mostly-text mail (no backgrounds of its own) is drawn in post's colors, like plain text.
-        // Designed mail is left as its sender made it, or inverted when you've asked for that.
+        // Designed mail is left as its sender made it, or its colors turned dark when you've asked for that.
         let designed = isDesigned(info.html)
         let native = options.dark != .off && !designed
-        let inverted = options.dark == .always && designed && options.colors.dark
-        let theme = native ? nativeCSS(options.colors) : inverted ? darkCSS : ""
+        let darkened = options.dark == .always && designed && options.colors.dark
+        if darkened {
+            var sanitize = options.sanitize
+            sanitize.darken = DarkColors(background: options.colors.background)
+            info = HTMLSanitizer.sanitize(raw, options: sanitize)
+        }
+        let theme = native ? nativeCSS(options.colors) : darkened ? darkCSS(options.colors) : ""
 
         let page = """
         <!doctype html><html><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="\(csp(options.sanitize.allowRemote))">
         <meta name="color-scheme" content="\(native && options.colors.dark ? "dark" : "light")">
-        <style>\(baseHTMLCSS)\(theme)\(options.hideQuotes ? hideQuotesCSS : "")</style>
+        <style>\(baseHTMLCSS)\(designed ? fullWidthCSS : "")\(theme)\(options.hideQuotes ? hideQuotesCSS : "")</style>
         </head><body><div class="post-mail">\(info.html)</div></body></html>
         """
-        return Rendered(html: page, info: info, isPlain: false, hasQuotedText: hasQuotes, isDark: native || inverted, isDesigned: designed)
+        return Rendered(html: page, info: info, isPlain: false, hasQuotedText: hasQuotes, isDark: native || darkened, isDesigned: designed)
     }
 
     private static let designMarks = NSRegularExpression(
@@ -145,8 +150,16 @@ public enum EmailDocument {
     img[data-post-blocked]{min-height:0;}
     pre{white-space:pre-wrap;}
     a{color:#c2492f;}
-    table{border-collapse:collapse;}
     """
+    // No table rules here: `border-collapse:collapse` makes a table ignore its own padding and rounded
+    // corners, and mail draws its boxes with tables.
+
+    /// Designed mail whose outermost table is full width with a background goes to the edges, without
+    /// post's white margin around it.
+    static let fullWidthCSS = [
+        "[bgcolor]", "[style*=\"background\" i]", ">tbody>tr:only-child>td:only-child[bgcolor]",
+        ">tbody>tr:only-child>td:only-child[style*=\"background\" i]",
+    ].map { ".post-mail:has(>table[width=\"100%\"]\($0))" }.joined(separator: ",") + "{padding:0;}"
 
     /// Mostly-text HTML mail in post's colors, the same as plain-text mail.
     static func nativeCSS(_ c: Colors) -> String { """
@@ -161,10 +174,13 @@ public enum EmailDocument {
     ::selection{background:\(c.selection);}
     """ }
 
-    static let darkCSS = """
-    html{filter:invert(0.92) hue-rotate(180deg);}
-    img,video,[style*="background-image"],[background]{filter:invert(1) hue-rotate(180deg);}
-    """
+    /// The defaults under designed mail shown dark; its own colors are rewritten by `DarkColors`.
+    static func darkCSS(_ c: Colors) -> String { """
+    html,body{background:\(c.background);}
+    body{color:#ebebeb;}
+    a{color:\(c.link);}
+    ::selection{background:\(c.selection);}
+    """ }
 
     static let hideQuotesCSS = """
     .gmail_quote,.yahoo_quoted,blockquote[type="cite"],.moz-cite-prefix,#divRplyFwdMsg,#divRplyFwdMsg ~ *,#appendonsend ~ *{display:none !important;}

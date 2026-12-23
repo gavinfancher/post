@@ -147,7 +147,7 @@ struct ReadingSettings: View {
                 SwitchRow(label: "Newest message first", key: "reading.newestFirst", isOn: $prefs.newestFirst)
                 SwitchRow(label: "Open every message in a conversation", key: "reading.expandThreads", isOn: $prefs.expandThreads)
                 ChoiceRow(label: "Dark mail", key: "reading.darkMail", value: $prefs.darkMail, options: [
-                    (.auto, "Text mail dark, newsletters as sent"), (.always, "Everything dark (inverts newsletters)"), (.off, "Everything as sent"),
+                    (.auto, "Text mail dark, newsletters as sent"), (.always, "Everything dark, newsletters too"), (.off, "Everything as sent"),
                 ])
                 Button { showSenders = true } label: {
                     SettingRow(label: "Senders shown their own way") {
