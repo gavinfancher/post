@@ -18,7 +18,7 @@ public enum MessageParser {
             cc: MailAddress.parseList(p.header("Cc")),
             bcc: MailAddress.parseList(p.header("Bcc")),
             replyTo: MailAddress.parseList(p.header("Reply-To")),
-            subject: HeaderCoding.decode(p.header("Subject") ?? "").trimmed,
+            subject: HeaderCoding.oneLine(HeaderCoding.decode(p.header("Subject") ?? "")).trimmed,
             date: date(of: m),
             snippet: HTMLText.decodeEntities(m.snippet ?? ""),
             labelIds: Set(m.labelIds ?? []),
@@ -30,7 +30,7 @@ public enum MessageParser {
             references: p.header("References"),
             listUnsubscribe: p.header("List-Unsubscribe"),
             listUnsubscribePost: p.header("List-Unsubscribe-Post"),
-            auth: AuthResults.parse(headers: p.headers("Authentication-Results")),
+            auth: AuthResults.parse(headers: p.headers("Authentication-Results"), from: from.domain),
             sizeEstimate: m.sizeEstimate ?? 0
         )
         parsed.conversationId = m.conversationId
@@ -60,7 +60,7 @@ public enum MessageParser {
         let real = msgs.filter { !($0.labelIds ?? []).contains(Gmail.draft) }
         let last = real.last ?? msgs.last!
         let first = msgs.first!
-        let subject = HeaderCoding.decode(first.payload?.header("Subject") ?? last.payload?.header("Subject") ?? "").trimmed
+        let subject = HeaderCoding.oneLine(HeaderCoding.decode(first.payload?.header("Subject") ?? last.payload?.header("Subject") ?? "")).trimmed
         if senders.isEmpty, let f = last.payload?.header("From").flatMap({ MailAddress.parseList($0).first }) {
             senders.append(f)
         }

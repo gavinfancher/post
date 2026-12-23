@@ -23,6 +23,11 @@ struct SetupView: View {
                         .font(.system(size: 14)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                 }
 
+                if let e = model.prefs.fileError {
+                    Notice(tone: .danger, symbol: "exclamationmark.triangle",
+                           text: "post can't read your settings, so your accounts aren't here. \(e)") { EmptyView() }
+                }
+
                 if !simple {
                 step(1, "Make your own Google OAuth client", done: model.oauthConfig != nil && model.oauthConfig != builtIn) {
                     VStack(alignment: .leading, spacing: 10) {
@@ -79,10 +84,7 @@ struct SetupView: View {
                         Text("Your browser opens Google's sign-in page. post asks to read, send and organize your mail, and to manage your Gmail filters (that's how rules run; untick it if you don't want rules). It can move mail to Trash but can't delete it for good, and it can't see your contacts.")
                             .fixedSize(horizontal: false, vertical: true)
                         HStack(spacing: 10) {
-                            Button(model.signingIn ? "Waiting for your browser…" : "Sign in with Google") {
-                                model.signIn()
-                            }
-                            .buttonStyle(QuietButtonStyle(prominent: true))
+                            GoogleButton(waiting: model.signingIn) { model.signIn() }
                             .disabled(model.oauthConfig == nil || model.signingIn)
                             if model.signingIn {
                                 ProgressView().controlSize(.small)

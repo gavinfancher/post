@@ -145,7 +145,8 @@ final class AppModel {
     var openComposeWindow: ((UUID) -> Void)?
 
     private var pollTask: Task<Void, Never>?
-    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("post-\(ProcessInfo.processInfo.processIdentifier)")
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("\(AppModel.tempPrefix)\(ProcessInfo.processInfo.processIdentifier)")
+    private static let tempPrefix = "com.gavinfancher.post-"
 
     private init() {
         let demo = CommandLine.arguments.contains("--demo") || ProcessInfo.processInfo.environment["POST_DEMO"] == "1"
@@ -159,6 +160,7 @@ final class AppModel {
     func start() async {
         guard !started else { return }
         started = true
+        clearOldTempFiles()
         if isDemoLaunch { await startDemo(); return }
         migrateAccountsFromDefaults()
         adoptKeychainItems()
@@ -236,7 +238,7 @@ final class AppModel {
     private func migrateAccountsFromDefaults() {
         struct Old: Decodable { var email: String; var color: String }
         struct OldPrefs: Decodable { var signatures: [String: String]? }
-        guard let d = UserDefaults.standard.data(forKey: "post.accounts"),
+        guard prefs.fileError == nil, let d = UserDefaults.standard.data(forKey: "post.accounts"),
               let old = try? JSONDecoder().decode([Old].self, from: d) else { return }
         let sigs = UserDefaults.standard.data(forKey: "post.prefs")
             .flatMap { try? JSONDecoder().decode(OldPrefs.self, from: $0) }?.signatures ?? [:]
@@ -328,6 +330,8 @@ final class AppModel {
 
     /// The local cache for this view: conversations and single emails are cached apart.
     private var cacheURL: URL { MailCache.defaultURL(demo: isDemo, messages: !config.reading.conversations) }
+    /// The other view's. What you clear, turn off or remove goes from both.
+    private var otherCacheURL: URL { MailCache.defaultURL(demo: isDemo, messages: config.reading.conversations) }
 
     /// A Gmail service as the list wants it: one row per email (MessageModeService) unless
     /// `reading.conversations` is on.
@@ -362,14 +366,20 @@ final class AppModel {
 
     private func openCache() {
         loader.stop()
+        let old = cache
         cache = nil
         cacheError = nil
         guard config.cache.enabled else {
             // Off means off: nothing of your mail stays on disk.
-            try? MailCache.clear(at: cacheURL)
-            refreshCacheStats()
+            Task {
+                await old?.close()
+                guard !config.cache.enabled else { return } // turned back on meanwhile
+                for u in [cacheURL, otherCacheURL] { try? MailCache.clear(at: u) }
+                refreshCacheStats()
+            }
             return
         }
+        MailCache.clear(at: otherCacheURL, unlessEncrypted: config.cache.encrypt)
         do { cache = try MailCache(url: cacheURL, config: config.cache, ephemeralKey: isDemo) }
         catch { cacheError = error.localizedDescription }
         refreshCacheStats()
@@ -383,6 +393,7 @@ final class AppModel {
     func clearCache() async {
         let before = cacheStats?.bytes ?? 0
         if let cache { await cache.clear() } else { try? MailCache.clear(at: cacheURL) }
+        try? MailCache.clear(at: otherCacheURL)
         // The history ids lived in the cache too; keep the ones in memory so checking for mail carries on.
         if let cache { for (a, h) in historyIds { await cache.setMeta("history:\(a)", h) } }
         refreshCacheStats()
@@ -438,6 +449,7 @@ final class AppModel {
             let id = email.lowercased()
             services[id] = mode(GmailClient(tokens: TokenManager(config: client, email: email, tokens: tokens)))
             accountErrors[id] = nil
+            await cache?.welcome(account: id)
             if config.account(id) == nil {
                 let used = Set(accounts.map(\.color))
                 let color = AccountColor.allCases.first { !used.contains($0) } ?? .coral
@@ -459,16 +471,26 @@ final class AppModel {
 
     func removeAccount(_ id: String) async {
         guard let a = account(id) else { return }
+        // Disconnected first, so nothing starts for it (or saves a fresh sign-in) while Google is told.
+        loader.stop(id)
+        ruleTasks[id]?.cancel()
+        ruleTasks[id] = nil
+        services[id] = nil
         if !isDemo, let tokens = OAuthTokens.load(for: a.email) {
             await OAuth.revoke(token: tokens.refreshToken)
         }
         OAuthTokens.remove(for: a.email)
-        loader.stop(id)
-        services[id] = nil
         labels[id] = nil
         historyIds[id] = nil
+        accountErrors[id] = nil
+        unreadTotals[id] = nil
+        ruleStatus[id] = nil
+        rulesBefore[id] = nil
+        warmPending[id] = nil
         prefs.update { $0.accounts.removeAll { $0.id == id } }
         await cache?.forget(account: id)
+        MailCache.forget(account: id, at: otherCacheURL)
+        updateBadge()
         refreshCacheStats()
         if mailbox.accountId == id { mailbox = .unifiedInbox }
         detail = nil
@@ -796,6 +818,8 @@ final class AppModel {
         listGeneration += 1
         let gen = listGeneration
         let accts = scopeAccounts
+        /// Whether the list on screen is this box's, so an account that fails can keep its rows.
+        var showing = silent
         if !silent {
             listError = nil
             loading = true
@@ -808,7 +832,10 @@ final class AppModel {
                     cached += page
                     if page.count >= config.sync.pageSize { ends[a] = page.map(\.date).min() } // there's likely more
                 }
-                if gen == listGeneration, !cached.isEmpty { pageTokens = [:]; pageEnds = ends; setThreads(cached) }
+                if gen == listGeneration, !cached.isEmpty {
+                    pageTokens = [:]; pageEnds = ends; setThreads(cached)
+                    showing = true
+                }
             }
         }
         // A quiet refresh goes as far down as the list already does (plus some for new mail), so mail
@@ -830,7 +857,12 @@ final class AppModel {
                     merged += rows
                     if let token { tokens[a] = token; ends[a] = rows.map(\.date).min() ?? Date() }
                 case .failure(let e):
+                    if showing {
+                        merged += (threads + waiting).filter { $0.key.accountId == a }
+                        if let t = pageTokens[a] { tokens[a] = t; ends[a] = pageEnds[a] }
+                    }
                     if GmailError.isOffline(e) { wentOffline = true; continue }
+                    if GmailError.isSignInEnded(e) { accountFailed(a, e) }
                     if GmailError.isCancelled(e) { continue }
                     errors.append(multipleAccounts ? "\(a): \(e.localizedDescription)" : e.localizedDescription)
                 }
@@ -839,10 +871,10 @@ final class AppModel {
         guard gen == listGeneration else { return }
         loading = false
         offline = wentOffline
-        if wentOffline && merged.isEmpty && !threads.isEmpty {
+        if wentOffline && !silent && tokens.isEmpty && !merged.isEmpty {
             // Keep showing the cached list rather than an empty one, and all of it: no more is coming.
             pageEnds = [:]
-            setThreads(threads + waiting)
+            setThreads(merged)
             return
         }
         pageTokens = tokens
@@ -917,6 +949,7 @@ final class AppModel {
             let size = config.sync.pageSize
             var rows: [ThreadSummary] = []
             var next = token
+            var pages = 0
             repeat {
                 let page = try await MailSync.page(s, cache: cache, account: account, labelIds: labelIds, query: query, pageToken: next,
                                                    pageSize: min(500, max(size, (atLeast ?? 0) - rows.count)), concurrency: config.sync.concurrency,
@@ -924,8 +957,10 @@ final class AppModel {
                 for r in page.fetched { remember(r.senders + r.recipients) }
                 rows += page.rows
                 next = page.nextPageToken
-                if page.rows.isEmpty { break }
-            } while next != nil && rows.count < (atLeast ?? 0)
+                pages += 1
+                // A page can come out empty (its mail was deleted meanwhile); look a little further then.
+                if page.rows.isEmpty, !rows.isEmpty || pages >= 5 { break }
+            } while next != nil && (rows.isEmpty || rows.count < (atLeast ?? 0))
             return .success((rows, next))
         } catch {
             return .failure(error)
@@ -1250,7 +1285,7 @@ final class AppModel {
 
     func apply(_ action: ThreadAction, to keys: [ThreadKey], quiet: Bool = false, isUndo: Bool = false) async {
         let (add, remove, verb) = changes(action)
-        let before = Dictionary(uniqueKeysWithValues: keys.map { ($0, labelsOf($0)) })
+        let before = Dictionary(keys.map { ($0, labelsOf($0)) }, uniquingKeysWith: { a, _ in a })
 
         // Optimistic: change the rows and the open thread now, then tell Gmail.
         let firstIndex = keys.compactMap { threadIndex[$0] }.min()
@@ -1311,7 +1346,7 @@ final class AppModel {
         let services = self.services
         let limit = config.sync.actionTimeout
         let results = await boundedMap(keys, limit: config.sync.concurrency) { k -> (ThreadKey, Error?) in
-            guard let s = services[k.accountId] else { return (k, nil) }
+            guard let s = services[k.accountId] else { return (k, GmailError.http(401, "")) }
             do {
                 try await withTimeout(limit) {
                     switch action {
@@ -1374,7 +1409,7 @@ final class AppModel {
         toast = nil
         let ignore: Set<String> = [Gmail.draft, Gmail.sent]
         for (k, old) in before {
-            guard let s = services[k.accountId] else { continue }
+            guard let s = services[k.accountId] else { showError(GmailError.http(401, "")); continue }
             do {
                 func current() async throws -> Set<String> {
                     Set((try await s.thread(id: k.threadId, format: .minimal).messages ?? []).flatMap { $0.labelIds ?? [] })
@@ -1539,7 +1574,17 @@ final class AppModel {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent(a.filename.replacingOccurrences(of: "/", with: "-"))
         try data.write(to: url, options: .completeFileProtection)
+        Quarantine.mark(url)
         return url
+    }
+
+    /// Previews a copy of post left behind when it crashed.
+    private func clearOldTempFiles() {
+        let fm = FileManager.default
+        for name in (try? fm.contentsOfDirectory(atPath: fm.temporaryDirectory.path)) ?? [] where name.hasPrefix(Self.tempPrefix) {
+            guard let pid = pid_t(name.dropFirst(Self.tempPrefix.count)), pid > 0, kill(pid, 0) != 0, errno == ESRCH else { continue }
+            try? fm.removeItem(at: fm.temporaryDirectory.appendingPathComponent(name))
+        }
     }
 
     func cleanUp() {
@@ -1568,6 +1613,7 @@ final class AppModel {
             compose(account: m.accountId, to: p.to, subject: p.subject, body: p.body)
             return
         }
+        guard LinkCleaner.isWeb(url) else { return } // never a file, a server or another app
         let risky = ref.isSuspicious || ref.trackerHost != nil || url.scheme?.lowercased() == "http" || m.auth.verdict == .fail
         switch config.privacy.confirmLinks {
         case .always: linkPrompt = LinkPrompt(link: ref, url: url, sender: m.from)
@@ -1627,8 +1673,8 @@ final class AppModel {
     func reply(_ mode: ReplyBuilder.Mode, to m: MailMessage) {
         let r = ReplyBuilder.make(mode, to: m, me: m.accountId, signature: config.account(m.accountId)?.signature)
         let c = ComposeModel(app: self, accountId: m.accountId)
-        c.to = r.to.map(\.readable).joined(separator: ", ")
-        c.cc = r.cc.map(\.readable).joined(separator: ", ")
+        c.to = r.to.map(\.typed).joined(separator: ", ")
+        c.cc = r.cc.map(\.typed).joined(separator: ", ")
         c.subject = r.subject
         c.body = r.body
         c.inReplyTo = r.inReplyTo
@@ -1641,6 +1687,8 @@ final class AppModel {
                 for a in m.attachments {
                     if let d = try? await data(for: a, accountId: m.accountId) {
                         c.attachments.append(OutgoingAttachment(filename: a.filename, mimeType: a.mimeType, data: d))
+                    } else {
+                        c.missing.append(a.filename)
                     }
                     c.loadingAttachments -= 1
                 }
@@ -1661,9 +1709,9 @@ final class AppModel {
             let draftId = drafts.first { $0.message?.id == m.id }?.id
             let c = ComposeModel(app: self, accountId: m.accountId)
             c.draftId = draftId
-            c.to = m.to.map(\.readable).joined(separator: ", ")
-            c.cc = m.cc.map(\.readable).joined(separator: ", ")
-            c.bcc = m.bcc.map(\.readable).joined(separator: ", ")
+            c.to = m.to.map(\.typed).joined(separator: ", ")
+            c.cc = m.cc.map(\.typed).joined(separator: ", ")
+            c.bcc = m.bcc.map(\.typed).joined(separator: ", ")
             c.subject = m.subject
             c.body = m.plainBody
             c.references = m.references
@@ -1672,9 +1720,9 @@ final class AppModel {
             c.threadId = others.isEmpty ? nil : m.replyThreadId
             c.focusBody = true
             for a in m.attachments {
-                if let d = try? await data(for: a, accountId: m.accountId) {
-                    c.attachments.append(OutgoingAttachment(filename: a.filename, mimeType: a.mimeType, data: d))
-                }
+                // All or nothing: a draft opened without one would be saved without it.
+                let d = try await data(for: a, accountId: m.accountId)
+                c.attachments.append(OutgoingAttachment(filename: a.filename, mimeType: a.mimeType, data: d))
             }
             c.edited = false
             present(c)
@@ -1691,24 +1739,49 @@ final class AppModel {
         return "\n\n-- \n\(sig)"
     }
 
+    /// Saves run one after another, and finish even if what asked for them is cancelled.
     func saveDraft(_ c: ComposeModel) async {
-        guard !c.sent, !c.sending, !c.discarded, !c.isEmpty, let s = services[c.accountId] else { return }
+        let previous = c.draftTask
+        let t = Task { await previous?.value; await writeDraft(c) }
+        c.draftTask = t
+        await t.value
+    }
+
+    private func writeDraft(_ c: ComposeModel) async {
+        guard !c.sent, !c.sending, !c.discarded, !c.isEmpty else { return }
+        let account = c.accountId, revision = c.revision
+        guard let s = services[account] else { c.status = .failed("Not saved: \(account) isn't signed in."); return }
         c.status = .saving
         do {
-            let raw = MessageBuilder.build(c.outgoing(from: fromAddress(c.accountId)))
+            let raw = MessageBuilder.build(c.outgoing(from: fromAddress(account)))
             let d = try await s.saveDraft(id: c.draftId, raw: raw, threadId: c.threadId)
+            guard c.accountId == account else { // From changed while it was saving
+                if !c.oldDrafts.contains(where: { $0.id == d.id }) { c.oldDrafts.append((account, d.id)) }
+                return
+            }
             c.draftId = d.id
             if c.threadId == nil, c.inReplyTo != nil { c.threadId = d.message?.threadId }
+            c.savedRevision = revision
             c.status = .saved(Date())
+            await deleteOldDrafts(c)
         } catch {
             c.status = .failed(error.localizedDescription)
         }
+    }
+
+    /// Drafts the message left in other accounts when its From changed.
+    private func deleteOldDrafts(_ c: ComposeModel) async {
+        let old = c.oldDrafts
+        c.oldDrafts = []
+        for d in old { try? await services[d.account]?.deleteDraft(id: d.id) }
     }
 
     func discard(_ c: ComposeModel) async {
         c.cancelAutosave()
         c.discarded = true
         c.closed = true
+        await c.draftTask?.value // one being saved right now has to exist before it can be deleted
+        await deleteOldDrafts(c)
         if let id = c.draftId, let s = services[c.accountId] {
             try? await s.deleteDraft(id: id)
             show("Draft discarded.")
@@ -1723,9 +1796,18 @@ final class AppModel {
             c.cancelAutosave()
             Task {
                 await saveDraft(c)
+                if case .failed(let e) = c.status {
+                    // Not in Drafts, so it can't just go.
+                    c.closed = false
+                    present(c)
+                    c.status = .failed("Not saved to Drafts: \(e)")
+                    return
+                }
                 if case .saved = c.status { show("Saved to Drafts.") }
                 scheduleLabelRefresh(c.accountId, [Gmail.draft])
+                composers[c.id] = nil
             }
+            return
         }
         if !c.sending { composers[c.id] = nil }
     }
@@ -1742,45 +1824,97 @@ final class AppModel {
             c.status = .failed("“\(bad.email)” doesn't look like an email address.")
             return
         }
+        guard c.missing.isEmpty else {
+            c.status = .failed("\(c.missing[0]) isn't attached. Attach it yourself, or remove it to send without it.")
+            return
+        }
         c.cancelAutosave()
         c.sending = true
         c.closed = true
+        c.outbox = out
         let delay = config.sending.undoSendSeconds
-        let task = Task { [weak self] in
+        c.sendTask = Task { [weak self] in
             if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000) }
             guard !Task.isCancelled, let self else { return }
-            await self.deliver(c, out)
+            await self.deliver(c)
         }
         if delay > 0 {
-            show("Sending…", seconds: delay + 1, undo: { [weak self] in
-                task.cancel()
-                c.sending = false
-                c.closed = false
-                c.status = .idle
+            show("Sending…", seconds: delay, undo: { [weak self] in
+                guard c.sending, c.delivery == nil else { return } // already on its way
+                c.sendTask?.cancel()
+                self?.reopen(c, status: .idle)
                 self?.toast = nil
-                self?.present(c)
             })
         }
     }
 
-    private func deliver(_ c: ComposeModel, _ out: OutgoingMessage) async {
-        guard let s = services[c.accountId] else { return }
+    /// Brings back a message that wasn't sent. It counts as edited, so closing its window saves it.
+    private func reopen(_ c: ComposeModel, status: ComposeModel.Status) {
+        c.sending = false
+        c.outbox = nil
+        c.closed = false
+        c.edited = true
+        c.revision += 1
+        c.status = status
+        present(c)
+    }
+
+    /// Sends it once, whoever asks (the undo delay running out, or post quitting).
+    private func deliver(_ c: ComposeModel) async {
+        if let t = c.delivery { await t.value; return }
+        guard c.sending, let out = c.outbox else { return }
+        let t = Task { await transmit(c, out) }
+        c.delivery = t
+        await t.value
+        c.delivery = nil
+    }
+
+    private func transmit(_ c: ComposeModel, _ out: OutgoingMessage) async {
+        guard let s = services[c.accountId] else {
+            reopen(c, status: .failed("Not sent: \(c.accountId) isn't signed in. Sign in again, or send from another account."))
+            return
+        }
+        show("Sending…", seconds: 60)
         do {
             _ = try await s.send(raw: MessageBuilder.build(out), threadId: c.threadId)
-            c.sent = true
-            c.sending = false
-            composers[c.id] = nil
-            if let d = c.draftId { try? await s.deleteDraft(id: d) }
-            show("Sent.")
-            remember(out.to + out.cc + out.bcc)
-            scheduleLabelRefresh(c.accountId, [Gmail.sent, Gmail.draft, Gmail.inbox])
-            await reload(silent: true)
         } catch {
-            c.sending = false
-            c.closed = false
-            c.status = .failed("Not sent: \(error.localizedDescription)")
-            present(c)
+            if toast?.message == "Sending…" { toast = nil }
+            if case GmailError.unconfirmed = error {
+                reopen(c, status: .failed("Gmail didn't confirm this was sent. Look in Sent before you send it again."))
+            } else {
+                reopen(c, status: .failed(GmailError.isOffline(error) ? "Not sent: you're offline." : "Not sent: \(error.localizedDescription)"))
+            }
+            return
         }
+        c.sent = true
+        c.sending = false
+        composers[c.id] = nil
+        show("Sent.")
+        remember(out.to + out.cc + out.bcc)
+        await c.draftTask?.value
+        await deleteOldDrafts(c)
+        if let d = c.draftId { try? await s.deleteDraft(id: d) }
+        scheduleLabelRefresh(c.accountId, [Gmail.sent, Gmail.draft, Gmail.inbox])
+        Task { await reload(silent: true) }
+    }
+
+    // MARK: quitting
+
+    /// Mail that would be lost if post quit now: messages on their way out and edits not in Drafts yet.
+    var hasUnfinishedMail: Bool { composers.values.contains { $0.sending || $0.delivery != nil || $0.hasUnsavedEdits } }
+
+    /// Sends what you pressed Send on (without the rest of its undo delay) and saves open drafts.
+    /// Returns whether everything made it to Gmail.
+    func finishMail() async -> Bool {
+        await withTaskGroup(of: Void.self) { g in
+            for c in composers.values {
+                g.addTask { @MainActor in
+                    if c.sending || c.delivery != nil { c.sendTask?.cancel(); await self.deliver(c) }
+                    else if c.hasUnsavedEdits { c.cancelAutosave(); await self.saveDraft(c) }
+                }
+            }
+        }
+        return !hasUnfinishedMail
     }
 
     func suggestions(for text: String) -> [MailAddress] {
@@ -1888,7 +2022,7 @@ extension AppModel {
     func runOnExisting(_ rule: Config.Rule) async -> Int {
         let q = RuleSync.query(for: rule)
         guard !q.isEmpty else { return 0 }
-        var total = 0
+        var total = 0, failed = 0
         for account in accounts.map(\.id) where rule.applies(to: account) {
             guard let s = services[account] else { continue }
             do {
@@ -1915,16 +2049,22 @@ extension AppModel {
                 let modify = !add.isEmpty || !remove.isEmpty
                 let trash = rule.then.trash
                 let addIds = add, removeIds = Array(Set(remove))
-                _ = await boundedMap(ids, limit: config.sync.concurrency) { id in
-                    if trash { try? await s.trashThread(id: id) }
-                    else if modify { try? await s.modifyThread(id: id, add: addIds, remove: removeIds) }
-                }
-                total += ids.count
+                let worked = await boundedMap(ids, limit: config.sync.concurrency) { id -> Bool in
+                    do {
+                        if trash { try await s.trashThread(id: id) }
+                        else if modify { try await s.modifyThread(id: id, add: addIds, remove: removeIds) }
+                        return true
+                    } catch { return false }
+                }.filter { $0 }.count
+                total += worked
+                failed += ids.count - worked
                 await refreshLabels(account, only: nil)
             } catch { showError(error) }
         }
         await reload()
-        show(total == 0 ? "Nothing there matched." : "Applied it to \(count(total)).")
+        if failed > 0 { show("Applied it to \(count(total)). \(failed) didn't go through; run it again for those.", error: true) }
+        else if total > 0 { show("Applied it to \(count(total)).") }
+        else if toast?.isError != true { show("Nothing there matched.") }
         return total
     }
 

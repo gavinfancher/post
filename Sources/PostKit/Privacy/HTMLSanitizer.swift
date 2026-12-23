@@ -69,11 +69,12 @@ public enum HTMLSanitizer {
         "template", "title", "textarea", "select", "canvas", "audio", "video", "xmp", "plaintext", "portal",
     ]
     static let voidTags: Set<String> = ["br", "hr", "img", "wbr", "col", "area", "base", "embed", "input", "link", "meta", "source", "track", "param", "keygen"]
+    /// Not `name`: `<img name="body">` takes the place of `document.body`, which post measures the mail by.
     static let allowedAttrs: Set<String> = [
         "style", "class", "id", "align", "valign", "width", "height", "bgcolor", "color", "border", "cellpadding",
         "cellspacing", "colspan", "rowspan", "dir", "lang", "title", "alt", "face", "size", "nowrap", "span", "start",
         "type", "reversed", "headers", "scope", "abbr", "hspace", "vspace", "frame", "rules", "summary", "datetime",
-        "role", "name", "open", "data-post-blocked",
+        "role", "open", "data-post-blocked",
     ]
     static let quoteClasses = ["gmail_quote", "yahoo_quoted", "moz-cite-prefix"]
     static let quoteIds: Set<String> = ["divrplyfwdmsg", "appendonsend"]

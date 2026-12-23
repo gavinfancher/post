@@ -295,8 +295,13 @@ public enum ConfigFile {
 
     /// The file's settings, or the defaults if there's no file yet.
     public static func load(from url: URL = url) throws -> Config {
-        guard let data = try? Data(contentsOf: url) else { return Config() }
-        return try parse(data)
+        guard FileManager.default.fileExists(atPath: url.path) else { return Config() }
+        return try parse(Data(contentsOf: url))
+    }
+
+    /// Whether the file has something in it post can't read (a typo, say). Saving over it would lose it.
+    public static func isUnreadable(at url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: url.path) && (try? load(from: url)) == nil
     }
 
     /// Defaults first, the file's values on top, then decoded strictly so a wrong type is reported by path.

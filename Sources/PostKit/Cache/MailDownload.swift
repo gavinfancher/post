@@ -10,7 +10,9 @@ extension MailSync {
     /// than the newest of those, some account's mail is missing, so showing the rest would leave a hole in
     /// the list that looks like there was no mail. Those rows wait until the account behind has caught up.
     public static func merge(_ rows: [ThreadSummary], ends: [String: Date]) -> (shown: [ThreadSummary], waiting: [ThreadSummary]) {
-        let sorted = rows.sorted { $0.date > $1.date }
+        // Mail arriving between two pages pushes a row onto both: it's still one row.
+        var seen = Set<ThreadKey>()
+        let sorted = rows.filter { seen.insert($0.key).inserted }.sorted { $0.date > $1.date }
         guard let edge = ends.values.max() else { return (sorted, []) }
         let cut = sorted.firstIndex { $0.date < edge } ?? sorted.count
         return (Array(sorted[..<cut]), Array(sorted[cut...]))

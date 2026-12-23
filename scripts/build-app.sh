@@ -24,14 +24,15 @@ if [ -f Resources/oauth-client.json ]; then cp Resources/oauth-client.json "$app
 # (ad-hoc, or a self-made certificate), to that exact build, so every rebuild loses its keychain items.
 # A free "Apple Development" certificate (Xcode > Settings > Accounts > Manage Certificates) is enough.
 # POST_SIGN_IDENTITY overrides.
+# The hardened runtime keeps other programs from loading code into post, which holds your Gmail sign-in.
 identity="${POST_SIGN_IDENTITY:-}"
 if [ -z "$identity" ]; then
   identity=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application|Apple Development/ {print $2; exit}')
 fi
 if [ -n "$identity" ]; then
-  codesign --force --sign "$identity" --timestamp=none "$app"
+  codesign --force --options runtime --sign "$identity" --timestamp=none "$app"
 else
   echo "note: ad-hoc signing; keychain items won't survive a rebuild. See scripts/build-app.sh" >&2
-  codesign --force --sign - --timestamp=none "$app"
+  codesign --force --options runtime --sign - --timestamp=none "$app"
 fi
 echo "built $app"

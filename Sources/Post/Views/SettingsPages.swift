@@ -46,12 +46,13 @@ struct AccountsSettings: View {
                 }
                 if !model.isDemo {
                     HStack(spacing: 10) {
-                        Button { model.signIn() } label: {
-                            Label(model.signingIn ? "Waiting for your browser…" : "Add Gmail account", systemImage: "plus")
-                        }
-                        .buttonStyle(QuietButtonStyle(prominent: true))
-                        .disabled(model.oauthConfig == nil || model.signingIn)
+                        GoogleButton(waiting: model.signingIn) { model.signIn() }
+                            .disabled(model.oauthConfig == nil || model.signingIn)
                         if model.signingIn { Button("Cancel") { model.cancelSignIn() }.buttonStyle(QuietButtonStyle()) }
+                        else if model.signInError == nil {
+                            Text(model.hasAccounts ? "to add another Gmail account" : "to add your Gmail account")
+                                .font(.system(size: 12)).foregroundStyle(Theme.muted)
+                        }
                         if let e = model.signInError { Text(e).foregroundStyle(Theme.danger).font(.system(size: 11.5)) }
                         Spacer()
                     }

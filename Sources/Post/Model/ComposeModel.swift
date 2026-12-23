@@ -34,6 +34,23 @@ final class ComposeModel: Identifiable {
     var closed = false
 
     private var saveTask: Task<Void, Never>?
+    /// The draft save in progress. Saves go one after another, or two first saves would make two drafts.
+    @ObservationIgnored var draftTask: Task<Void, Never>?
+    /// Counts edits, so quitting knows whether the last one is in Drafts.
+    @ObservationIgnored var revision = 0
+    @ObservationIgnored var savedRevision = 0
+    var hasUnsavedEdits: Bool { !sent && !discarded && !isEmpty && revision != savedRevision }
+    /// Waiting out the undo delay, with the message as it was when you pressed Send.
+    @ObservationIgnored var sendTask: Task<Void, Never>?
+    @ObservationIgnored var outbox: OutgoingMessage?
+    /// On its way to Gmail: too late to undo.
+    @ObservationIgnored var delivery: Task<Void, Never>?
+    /// Attachments of the forwarded email that couldn't be loaded.
+    var missing: [String] = []
+    /// Drafts left in accounts this message was moved away from.
+    @ObservationIgnored var oldDrafts: [(account: String, id: String)] = []
+    /// The account and conversation it was started in. Conversations and drafts belong to one account.
+    @ObservationIgnored private lazy var home: (account: String, thread: String?) = (accountId, threadId)
 
     init(app: AppModel, accountId: String) {
         self.app = app
@@ -55,10 +72,22 @@ final class ComposeModel: Identifiable {
         saveTask = nil
     }
 
+    /// Sends from another account.
+    func sendFrom(_ id: String) {
+        guard id != accountId else { return }
+        if home.account == accountId, home.thread == nil { home.thread = threadId }
+        if let d = draftId { oldDrafts.append((accountId, d)) }
+        draftId = nil
+        threadId = id == home.account ? home.thread : nil
+        accountId = id
+        changed()
+    }
+
     /// Called on every edit: saves a draft to Gmail a few seconds after typing stops.
     func changed() {
         guard !sending, !sent, !discarded else { return }
         edited = true
+        revision += 1
         if case .failed = status { status = .idle }
         saveTask?.cancel()
         saveTask = Task { [weak self] in

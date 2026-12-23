@@ -70,6 +70,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private var quitAnyway = false
+
+    /// Quitting mustn't lose mail: what's being sent goes out first, and open drafts are saved. If that
+    /// doesn't work (offline, say), post stays open and asks.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated {
+            AppModel.shared.prefs.saveNow()
+            guard !quitAnyway, AppModel.shared.hasUnfinishedMail else { return .terminateNow }
+            var done: Bool?
+            Task { @MainActor in done = await AppModel.shared.finishMail() }
+            Task { @MainActor in
+                let deadline = Date().addingTimeInterval(20)
+                while done == nil, Date() < deadline { try? await Task.sleep(nanoseconds: 50_000_000) }
+                let ok = done == true
+                sender.reply(toApplicationShouldTerminate: ok)
+                if !ok { self.askToQuit() }
+            }
+            return .terminateLater
+        }
+    }
+
+    @MainActor
+    private func askToQuit() {
+        let window = NSApp.windows.first { $0.isVisible && $0.identifier?.rawValue.hasPrefix("main") == true }
+            ?? NSApp.windows.first { $0.isVisible && $0.canBecomeKey }
+        PostDialog.shared.show(.init(title: "Quit without saving?",
+                                     message: "Gmail didn't confirm an email you're writing or sending. If you quit now, its latest changes may be lost.",
+                                     confirm: "Quit anyway", destructive: true) { _ in
+            self.quitAnyway = true
+            NSApp.terminate(nil)
+        }, over: window)
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated {
             AppearanceController.shared.saveIcon()

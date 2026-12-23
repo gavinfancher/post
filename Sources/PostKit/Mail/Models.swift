@@ -73,36 +73,82 @@ public struct AuthResults: Hashable, Sendable {
     public var dkim: String?
     public var dmarc: String?
 
+    /// The signature or the sending server belongs to the domain in the From line. A pass for some other
+    /// domain says nothing about who the mail claims to be from.
+    public var aligned = false
+
     public enum Verdict: Sendable { case pass, fail, unknown }
 
     public var verdict: Verdict {
         let all = [spf, dkim, dmarc].compactMap { $0?.lowercased() }
         if all.isEmpty { return .unknown }
         if dmarc?.lowercased() == "fail" || (spf?.lowercased() == "fail" && dkim?.lowercased() != "pass") { return .fail }
-        if dmarc?.lowercased() == "pass" || dkim?.lowercased() == "pass" { return .pass }
+        if aligned { return .pass }
+        if dkim?.lowercased() == "pass" { return .unknown }
         if all.contains(where: { ["fail", "softfail", "permerror"].contains($0) }) { return .fail }
         return .unknown
     }
 
-    private static let field = NSRegularExpression("\\b(spf|dkim|dmarc)=([a-z]+)", [.caseInsensitive])
+    private static let result = NSRegularExpression("^(spf|dkim|dmarc)\\s*=\\s*([a-z]+)\\b", [.caseInsensitive])
 
     /// Read the Authentication-Results header Gmail itself added. Others can be forged by the sender, so only
-    /// the topmost one from mx.google.com counts.
-    public static func parse(headers: [String]) -> AuthResults {
+    /// the topmost one from mx.google.com counts. `from` is the domain in the From line.
+    ///
+    /// Gmail's header repeats text the sender chose (the return address), so it's read by its grammar:
+    /// comments and quoted strings go, and a result only counts at the start of its own `;` part.
+    public static func parse(headers: [String], from: String = "") -> AuthResults {
         var r = AuthResults()
         guard let h = headers.first(where: { $0.trimmed.lowercased().hasPrefix("mx.google.com") }) else { return r }
-        for m in field.all(in: h) {
-            let ns = h as NSString
-            let key = m.group(1, in: ns)?.lowercased()
-            let val = m.group(2, in: ns)?.lowercased()
+        let sender = from.lowercased()
+        for part in bare(h).split(separator: ";").dropFirst() {
+            let p = String(part).trimmed, ns = p as NSString
+            guard let m = result.first(in: p), let key = m.group(1, in: ns)?.lowercased(), let val = m.group(2, in: ns)?.lowercased() else { continue }
+            /// Whether the domain in one of these properties is the From line's.
+            func matches(_ names: [String]) -> Bool? {
+                for word in p.split(separator: " ") {
+                    guard let eq = word.firstIndex(of: "="), names.contains(word[..<eq].lowercased()) else { continue }
+                    let domain = word[word.index(after: eq)...].split(separator: "@").last.map(String.init) ?? ""
+                    return sameOwner(domain.lowercased(), sender)
+                }
+                return nil
+            }
             switch key {
-            case "spf": if r.spf == nil { r.spf = val }
-            case "dkim": if r.dkim == nil { r.dkim = val }
-            case "dmarc": if r.dmarc == nil { r.dmarc = val }
-            default: break
+            case "spf":
+                if r.spf == nil { r.spf = val }
+                if val == "pass", matches(["smtp.mailfrom"]) == true { r.aligned = true }
+            case "dkim":
+                if r.dkim != "pass" { r.dkim = val } // several signatures: one good one is enough
+                if val == "pass", matches(["header.i", "header.d"]) == true { r.aligned = true }
+            default:
+                if r.dmarc != "fail" { r.dmarc = val }
+                if val == "pass", matches(["header.from"]) ?? true { r.aligned = true }
             }
         }
+        // Quotes or backslashes mean a return address built to confuse a reader like this one.
+        if h.contains("\"") || h.contains("\\") { r.aligned = false }
         return r
+    }
+
+    /// The same domain, or one inside the other (mail.shop.com signing for shop.com). Two neighbors under a
+    /// shared domain (a.github.io, b.github.io) are different people.
+    static func sameOwner(_ a: String, _ b: String) -> Bool {
+        guard !a.isEmpty, !b.isEmpty, LinkCleaner.site(a) == LinkCleaner.site(b) else { return false }
+        return a == b || a.hasSuffix("." + b) || b.hasSuffix("." + a)
+    }
+
+    /// The header without its quoted strings and (nested) comments.
+    private static func bare(_ h: String) -> String {
+        var out = String.UnicodeScalarView(), depth = 0, quoted = false, escaped = false
+        for c in h.unicodeScalars {
+            if escaped { escaped = false; continue }
+            if c == "\\" { escaped = true; continue }
+            if c == "\"" { quoted.toggle(); continue }
+            if quoted { continue }
+            if c == "(" { depth += 1; continue }
+            if c == ")" { depth = max(0, depth - 1); out.append(" "); continue }
+            if depth == 0 { out.append(c.properties.isWhitespace ? " " : c) }
+        }
+        return String(out)
     }
 }
 

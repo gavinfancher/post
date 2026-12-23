@@ -45,7 +45,7 @@ struct ComposeView: View {
                 .padding(.vertical, 10)
                 .focused($focus, equals: .body)
                 .background(Theme.panel)
-            if !c.attachments.isEmpty || c.loadingAttachments > 0 { attachmentBar }
+            if !c.attachments.isEmpty || !c.missing.isEmpty || c.loadingAttachments > 0 { attachmentBar }
             footer
         }
         .background(Theme.panel)
@@ -85,7 +85,7 @@ struct ComposeView: View {
             if model.multipleAccounts {
                 fieldRow("From") {
                     Dropdown(selection: c.accountId,
-                             sections: [.init(items: model.accounts.map { (value: $0.id, label: $0.email) })]) { c.accountId = $0 }
+                             sections: [.init(items: model.accounts.map { (value: $0.id, label: $0.email) })]) { c.sendFrom($0) }
                     Spacer()
                 }
             }
@@ -134,6 +134,18 @@ struct ComposeView: View {
                     .padding(.horizontal, 9).padding(.vertical, 5)
                     .background(Capsule().fill(Theme.panel2))
                     .overlay(Capsule().strokeBorder(Theme.border, lineWidth: 1))
+                }
+                ForEach(c.missing, id: \.self) { name in
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                        Text("\(name) couldn't be loaded").lineLimit(1)
+                        Button { c.missing.removeAll { $0 == name } } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
+                            .buttonStyle(.plain).help("Send without it")
+                    }
+                    .font(.system(size: 12)).foregroundStyle(Theme.danger)
+                    .padding(.horizontal, 9).padding(.vertical, 5)
+                    .background(Capsule().fill(Theme.panel2))
+                    .overlay(Capsule().strokeBorder(Theme.danger.opacity(0.5), lineWidth: 1))
                 }
                 if c.loadingAttachments > 0 {
                     ProgressView().controlSize(.small)
@@ -255,7 +267,7 @@ struct AddressField: View {
     private func pick(_ a: MailAddress) {
         var parts = text.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
         if parts.isEmpty { parts = [""] }
-        parts[parts.count - 1] = (parts.count > 1 ? " " : "") + a.readable
+        parts[parts.count - 1] = (parts.count > 1 ? " " : "") + a.typed
         text = parts.joined(separator: ",") + ", "
     }
 }

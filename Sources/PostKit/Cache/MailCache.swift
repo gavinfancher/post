@@ -62,7 +62,7 @@ public actor MailCache {
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
         db = try SQLite(path: url.path)
         try Self.prepareSchema(db)
-        let mode = config.encrypt ? "aesgcm-lzfse" : "lzfse"
+        let mode = Self.mode(config.encrypt)
         let stored = try db.query("SELECT value FROM meta WHERE key='mode'").first?.first?.text
         let k = config.encrypt ? (ephemeralKey ? nil : Self.loadKey()) : nil
         if stored != nil && stored != mode || (config.encrypt && k == nil) {
@@ -110,7 +110,7 @@ public actor MailCache {
     }
 
     public func putSummaries(account: String, _ items: [(ThreadSummary, String?)]) {
-        guard !items.isEmpty else { return }
+        guard accepts(account), !items.isEmpty else { return }
         _ = try? db.transaction {
             for (s, h) in items {
                 guard let d = seal(s) else { continue }
@@ -129,6 +129,7 @@ public actor MailCache {
     }
 
     public func putList(account: String, key: String, ids: [String]) {
+        guard accepts(account) else { return }
         _ = try? db.query("INSERT OR REPLACE INTO lists(account, key, ids) VALUES(?, ?, ?)",
                       [.text(account), .text(key), .text(ids.joined(separator: ","))])
     }
@@ -190,7 +191,7 @@ public actor MailCache {
     /// `asOld`: mail loaded ahead rather than opened. It counts as last used when it was sent, so when the
     /// cache fills up the oldest goes first, and never before something you've read lately.
     public func putMessages(account: String, _ msgs: [GmailMessage], asOld: Bool = false) {
-        guard !msgs.isEmpty else { return }
+        guard accepts(account), !msgs.isEmpty else { return }
         let now = Int64(Date().timeIntervalSince1970)
         _ = try? db.transaction {
             for m in msgs {
@@ -217,7 +218,7 @@ public actor MailCache {
     }
 
     public func putLabels(account: String, _ labels: [GmailLabel]) {
-        guard let d = seal(labels) else { return }
+        guard accepts(account), let d = seal(labels) else { return }
         _ = try? db.query("INSERT OR REPLACE INTO labels(account, data) VALUES(?, ?)", [.text(account), .blob(d)])
     }
 
@@ -228,6 +229,7 @@ public actor MailCache {
     }
 
     public func setMeta(_ key: String, _ value: String?) {
+        if value != nil, let account = key.split(separator: ":", maxSplits: 1).last, !accepts(String(account)) { return }
         if let value { _ = try? db.query("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", [.text(key), .text(value)]) }
         else { _ = try? db.query("DELETE FROM meta WHERE key = ?", [.text(key)]) }
     }
@@ -243,7 +245,7 @@ public actor MailCache {
     }
 
     public func putFile(account: String, message: String, part: String, data: Data) {
-        guard keepFiles, data.count <= maxFileBytes, let d = sealRaw(data) else { return }
+        guard accepts(account), keepFiles, data.count <= maxFileBytes, let d = sealRaw(data) else { return }
         _ = try? db.query("INSERT OR REPLACE INTO files(account, message, part, data, size, used) VALUES(?, ?, ?, ?, ?, ?)",
                       [.text(account), .text(message), .text(part), .blob(d), .int(Int64(d.count)), .int(Int64(Date().timeIntervalSince1970))])
         trimSoon()
@@ -266,17 +268,52 @@ public actor MailCache {
                 key = Self.newKey()
             }
         }
-        _ = try? db.query("INSERT OR REPLACE INTO meta(key, value) VALUES('mode', ?)", [.text(key == nil ? "lzfse" : "aesgcm-lzfse")])
+        _ = try? db.query("INSERT OR REPLACE INTO meta(key, value) VALUES('mode', ?)", [.text(Self.mode(key != nil))])
     }
 
+    /// Accounts taken out of post: a download still finishing for one mustn't put its mail back.
+    private var removed: Set<String> = []
+
+    private var closed = false
+
+    /// Whether mail for this account may still be written.
+    private func accepts(_ account: String) -> Bool { !closed && !removed.contains(account) }
+
+    /// The cache was turned off: whatever is still finishing can't write to it.
+    public func close() { closed = true }
+
     public func forget(account: String) {
+        removed.insert(account)
+        Self.forget(account, in: db)
+    }
+
+    /// The account is (back) in post.
+    public func welcome(account: String) { removed.remove(account) }
+
+    private static func forget(_ account: String, in db: SQLite) {
         for t in ["threads", "lists", "messages", "labels", "files"] {
             _ = try? db.query("DELETE FROM \(t) WHERE account = ?", [.text(account)])
         }
-        _ = try? db.query("DELETE FROM meta WHERE key = ?", [.text("history:\(account)")])
-        _ = try? db.query("DELETE FROM meta WHERE key = ?", [.text("loaded:\(account)")])
-        try? db.exec("PRAGMA incremental_vacuum")
+        for k in ["history", "loaded", "unread"] { _ = try? db.query("DELETE FROM meta WHERE key = ?", [.text("\(k):\(account)")]) }
+        try? db.exec("PRAGMA incremental_vacuum; PRAGMA wal_checkpoint(TRUNCATE);")
     }
+
+    // post keeps one cache per list mode (emails, conversations). These look after the one that isn't open.
+
+    public static func forget(account: String, at url: URL) {
+        guard FileManager.default.fileExists(atPath: url.path), let db = try? SQLite(path: url.path) else { return }
+        forget(account, in: db)
+    }
+
+    /// Empties a cache written with the other encryption setting, so turning encryption on leaves nothing readable behind.
+    public static func clear(at url: URL, unlessEncrypted encrypt: Bool) {
+        guard FileManager.default.fileExists(atPath: url.path), let db = try? SQLite(path: url.path),
+              let mode = (try? db.query("SELECT value FROM meta WHERE key='mode'"))?.first?.first?.text,
+              mode != Self.mode(encrypt) else { return }
+        try? wipe(db)
+    }
+
+    private static func mode(_ encrypt: Bool) -> String { encrypt ? "aesgcm-lzfse" : "lzfse" }
 
     /// Housekeeping that doesn't need the key: for `post cache clear` while the app may be running.
     public static func clear(at url: URL) throws {

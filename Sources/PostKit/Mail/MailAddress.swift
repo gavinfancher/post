@@ -6,8 +6,8 @@ public struct MailAddress: Hashable, Codable, Sendable, Identifiable {
     public var email: String
 
     public init(name: String? = nil, email: String) {
-        self.name = name?.nonEmpty
-        self.email = email.trimmed
+        self.name = name.map(HeaderCoding.oneLine)?.nonEmpty
+        self.email = HeaderCoding.oneLine(email).trimmed
     }
 
     public var id: String { email.lowercased() }
@@ -30,16 +30,21 @@ public struct MailAddress: Hashable, Codable, Sendable, Identifiable {
 
     /// For a header: `"Name" <a@b.c>`, with the name encoded if it isn't ASCII.
     public var formatted: String {
-        guard let n = name else { return email }
+        let email = HeaderCoding.oneLine(self.email)
+        guard let n = name.map(HeaderCoding.oneLine)?.nonEmpty else { return email }
         if n.unicodeScalars.contains(where: { !$0.isASCII }) {
             return "\(HeaderCoding.encode(n)) <\(email)>"
         }
-        let specials = CharacterSet(charactersIn: "()<>[]:;@\\,.\"")
-        if n.rangeOfCharacter(from: specials) != nil {
-            let escaped = n.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-            return "\"\(escaped)\" <\(email)>"
-        }
-        return "\(n) <\(email)>"
+        return "\(Self.quoted(n)) <\(email)>"
+    }
+
+    /// For an address field, where it's read back with `parseList`: like `readable`, with the name in
+    /// quotes if it needs them, so a comma in it doesn't make it two addresses.
+    public var typed: String { name.map { "\(Self.quoted($0)) <\(email)>" } ?? email }
+
+    private static func quoted(_ n: String) -> String {
+        guard n.rangeOfCharacter(from: CharacterSet(charactersIn: "()<>[]:;@\\,.\"")) != nil else { return n }
+        return "\"\(n.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\""
     }
 
     /// For people: `Name <a@b.c>`.
@@ -57,50 +62,91 @@ public struct MailAddress: Hashable, Codable, Sendable, Identifiable {
         return parts.count == 2 && !parts[0].isEmpty && parts[1].contains(".") && !email.contains(" ")
     }
 
-    /// One address from `Name <a@b.c>`, `"Last, First" <a@b.c>` or `a@b.c`.
-    public static func parse(_ raw: String) -> MailAddress? {
-        let s = HeaderCoding.decode(raw).trimmed
-        guard !s.isEmpty else { return nil }
-        if let open = s.lastIndex(of: "<"), let close = s.lastIndex(of: ">"), open < close {
-            let email = String(s[s.index(after: open)..<close]).trimmed
-            var name = String(s[..<open]).trimmed
-            if name.hasPrefix("\""), name.hasSuffix("\""), name.count >= 2 {
-                name = String(name.dropFirst().dropLast()).replacingOccurrences(of: "\\\"", with: "\"")
+    /// Where a header's quoted strings and (comments) are, so nothing inside them is taken for an address.
+    /// Brackets that never close are ordinary characters: people do type `Sam :( <sam@x.com>`.
+    private struct Scan {
+        let chars: [Character]
+        private(set) var isPlain: [Bool]
+
+        init(_ s: String) {
+            chars = Array(s)
+            isPlain = Array(repeating: true, count: chars.count)
+            var i = 0
+            while i < chars.count {
+                if chars[i] == "\"" || chars[i] == "(", let end = close(from: i) {
+                    for k in i...end { isPlain[k] = false }
+                    i = end
+                }
+                i += 1
             }
+        }
+
+        private func close(from start: Int) -> Int? {
+            let quote = chars[start] == "\""
+            var depth = 0, i = start
+            while i < chars.count {
+                if chars[i] == "\\" { i += 2; continue }
+                if quote { if i > start, chars[i] == "\"" { return i } }
+                else if chars[i] == "(" { depth += 1 }
+                else if chars[i] == ")" { depth -= 1; if depth == 0 { return i } }
+                i += 1
+            }
+            return nil
+        }
+
+        func last(_ c: Character, before end: Int) -> Int? { chars[..<end].indices.last { isPlain[$0] && chars[$0] == c } }
+    }
+
+    /// One address from `Name <a@b.c>`, `"Last, First" <a@b.c>` or `a@b.c`. The address is read from the
+    /// header as sent, never from a comment, a quoted name or an encoded word: those are the sender's to
+    /// fill with someone else's address.
+    public static func parse(_ raw: String) -> MailAddress? {
+        let s = HeaderCoding.oneLine(raw).trimmed
+        guard !s.isEmpty else { return nil }
+        let scan = Scan(s)
+        if let close = scan.last(">", before: scan.chars.count), let open = scan.last("<", before: close) {
+            let email = String(scan.chars[(open + 1)..<close]).trimmed
             guard !email.isEmpty else { return nil }
-            return MailAddress(name: name, email: email)
+            return MailAddress(name: name(String(scan.chars[..<open])), email: email)
         }
         // a@b.c (Comment)
         var email = s
-        var name: String?
-        if let p = s.firstIndex(of: "("), let q = s.lastIndex(of: ")"), p < q {
-            name = String(s[s.index(after: p)..<q])
+        var comment: String?
+        if let p = s.firstIndex(of: "(") {
+            let rest = s[s.index(after: p)...]
+            comment = name(String(rest.lastIndex(of: ")").map { rest[..<$0] } ?? rest))
             email = String(s[..<p]).trimmed
         }
-        return MailAddress(name: name, email: email.trimmingCharacters(in: CharacterSet(charactersIn: "<>")))
+        return MailAddress(name: comment, email: email.trimmingCharacters(in: CharacterSet(charactersIn: "<>")))
     }
 
-    /// A header's list of addresses, split on commas and semicolons outside quotes and brackets.
+    private static func name(_ raw: String) -> String {
+        func unquoted(_ t: String) -> String {
+            guard t.count >= 2, t.hasPrefix("\""), t.hasSuffix("\"") else { return t }
+            var out = "", escaped = false
+            for c in t.dropFirst().dropLast() {
+                if c == "\\", !escaped { escaped = true; continue }
+                out.append(c); escaped = false
+            }
+            return out
+        }
+        return unquoted(HeaderCoding.decode(unquoted(raw.trimmed)).trimmed)
+    }
+
+    /// A header's list of addresses, split on commas and semicolons outside quotes, comments and brackets.
     public static func parseList(_ raw: String?) -> [MailAddress] {
         guard let raw, !raw.trimmed.isEmpty else { return [] }
+        let scan = Scan(raw)
         var parts: [String] = []
         var cur = ""
-        var inQuote = false
         var angle = 0
-        var prev: Character = " "
-        for ch in raw {
-            if ch == "\"" && prev != "\\" { inQuote.toggle() }
-            if !inQuote {
+        for (i, ch) in scan.chars.enumerated() {
+            if scan.isPlain[i] {
                 if ch == "<" { angle += 1 }
                 if ch == ">" { angle = max(0, angle - 1) }
+                if ch == "," || ch == ";", angle == 0 { parts.append(cur); cur = ""; continue }
             }
-            if (ch == "," || ch == ";") && !inQuote && angle == 0 {
-                parts.append(cur)
-                cur = ""
-            } else {
-                cur.append(ch)
-            }
-            prev = ch
+            cur.append(ch)
         }
         parts.append(cur)
         return parts.compactMap { parse($0) }.filter { $0.email.contains("@") }

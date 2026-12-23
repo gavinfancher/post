@@ -15,8 +15,9 @@ with coral as this app's accent.
   client from their own Google Cloud project instead (setup screen › "Use your own…"). Until the
   client's project passes Google's verification, Google caps it at 100 users and shows an
   "unverified app" warning at sign-in.
-- **One scope:** `gmail.modify` (read, send, label, move to Trash). It can't permanently delete
-  mail, touch settings or read contacts.
+- **Two permissions:** `gmail.modify` (read, send, label, move to Trash) and `gmail.settings.basic`,
+  which post uses only for Gmail's filters (that's how rules run). Untick the second at sign-in and
+  everything but rules still works. post can't permanently delete mail or read contacts.
 - **Secrets in the keychain**: tokens, the OAuth client and the cache key. Settings live in a plain
   JSON file (below). Mail you've looked at lives in the local cache, encrypted with AES-GCM; turn it
   off and nothing of your mail is kept. Attachments you preview go to a temporary folder that's

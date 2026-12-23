@@ -40,8 +40,8 @@ public enum MessageBuilder {
         if !m.bcc.isEmpty { h.append("Bcc: \(addressList(m.bcc))") }
         h.append("Subject: \(HeaderCoding.encode(m.subject))")
         h.append("Date: \(rfc2822(date))")
-        if let r = m.inReplyTo?.nonEmpty { h.append("In-Reply-To: \(r)") }
-        if let r = m.references?.nonEmpty { h.append("References: \(r)") }
+        if let r = m.inReplyTo?.nonEmpty { h.append("In-Reply-To: \(HeaderCoding.oneLine(r))") }
+        if let r = m.references?.nonEmpty { h.append("References: \(HeaderCoding.oneLine(r))") }
         h.append("MIME-Version: 1.0")
 
         var out = ""
@@ -57,7 +57,7 @@ public enum MessageBuilder {
             for a in m.attachments {
                 let name = filenameParam(a.filename)
                 parts.append(
-                    "Content-Type: \(a.mimeType); name=\(name)\r\n" +
+                    "Content-Type: \(HeaderCoding.oneLine(a.mimeType)); name=\(name)\r\n" +
                     "Content-Disposition: attachment; filename=\(name)\r\n" +
                     "Content-Transfer-Encoding: base64\r\n\r\n" + base64Lines(a.data)
                 )
@@ -75,7 +75,7 @@ public enum MessageBuilder {
     }
 
     static func filenameParam(_ name: String) -> String {
-        let safe = name.replacingOccurrences(of: "\"", with: "'").replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
+        let safe = HeaderCoding.oneLine(name).replacingOccurrences(of: "\"", with: "'").replacingOccurrences(of: "\\", with: "_")
         if safe.unicodeScalars.contains(where: { !$0.isASCII }) {
             return "\"\(HeaderCoding.encode(safe).replacingOccurrences(of: "\r\n ", with: ""))\""
         }

@@ -24,8 +24,18 @@ public enum HeaderCoding {
         }
     }
 
-    /// Encode a header value if it has anything but ASCII; ASCII is returned as it is.
-    public static func encode(_ s: String) -> String {
+    /// The text on one line, control characters gone. An encoded word can hide a line break, and one that
+    /// reached a header post writes would start a header of the sender's choosing (a Bcc, say).
+    public static func oneLine(_ s: String) -> String {
+        func breaks(_ u: Unicode.Scalar) -> Bool { u.value < 0x20 || (0x7F...0x9F).contains(u.value) || u.value == 0x2028 || u.value == 0x2029 }
+        guard s.unicodeScalars.contains(where: breaks) else { return s }
+        return String(String.UnicodeScalarView(s.unicodeScalars.map { breaks($0) ? " " : $0 }))
+            .split(separator: " ").joined(separator: " ")
+    }
+
+    /// Encode a header value if it has anything but ASCII; ASCII is returned as it is (on one line).
+    public static func encode(_ text: String) -> String {
+        let s = oneLine(text)
         guard s.unicodeScalars.contains(where: { !$0.isASCII }) else { return s }
         var words: [String] = []
         var chunk = ""

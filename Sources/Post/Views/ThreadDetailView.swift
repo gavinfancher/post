@@ -615,7 +615,10 @@ struct MessageCard: View {
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task {
-            do { try await model.data(for: a, accountId: m.accountId).write(to: url) }
+            do {
+                try await model.data(for: a, accountId: m.accountId).write(to: url)
+                Quarantine.mark(url)
+            }
             catch { model.showError(error) }
         }
     }
@@ -626,7 +629,7 @@ struct MessageCard: View {
         panel.allowedContentTypes = [UTType(filenameExtension: "eml") ?? .data]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task {
-            do { try await model.rawData(m).write(to: url) } catch { model.showError(error) }
+            do { try await model.rawData(m).write(to: url); Quarantine.mark(url) } catch { model.showError(error) }
         }
     }
 

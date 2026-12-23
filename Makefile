@@ -20,6 +20,8 @@ build: app   ## quit post, install the new build into /Applications and open it
 	-osascript -e 'quit app "post"'
 	@# quit returns before post has exited; opening it then fails with -600. Wait (up to 10 s).
 	@for i in $$(seq 50); do pgrep -f /Applications/post.app/Contents/MacOS/Post >/dev/null || break; sleep 0.2; done
+	@# Still open: it has mail it couldn't send or save, and is asking about it. Don't replace it underneath.
+	@if pgrep -f /Applications/post.app/Contents/MacOS/Post >/dev/null; then echo "post is still open (unsaved mail?). Quit it, then run make build again." >&2; exit 1; fi
 	rm -rf /Applications/post.app
 	cp -R build/post.app /Applications/post.app
 	@# macOS can take a moment longer to forget the old copy, and open fails with -600 until it has. Try for 5 s.

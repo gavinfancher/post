@@ -25,12 +25,13 @@ extension DemoMailService {
                      subject: String, minutesAgo: Double, labels: [String], text: String? = nil, html: String? = nil,
                      files: [File] = [], extra: [GmailHeader] = [], auth: String = "pass") {
             let date = now.addingTimeInterval(-minutesAgo * 60)
+            let domain = MailAddress.parse(from)?.domain ?? ""
             var headers = [
                 GmailHeader("From", from), GmailHeader("To", to), GmailHeader("Subject", subject),
                 GmailHeader("Date", MessageBuilder.rfc2822(date)),
                 GmailHeader("Message-ID", "<\(id)@demo.post>"),
                 GmailHeader("Authentication-Results",
-                            "mx.google.com; dkim=\(auth == "pass" ? "pass" : "none") header.i=@sender; spf=\(auth) smtp.mailfrom=sender; dmarc=\(auth) header.from=sender"),
+                            "mx.google.com; dkim=\(auth == "pass" ? "pass" : "none") header.i=@\(domain); spf=\(auth) smtp.mailfrom=\(domain); dmarc=\(auth) header.from=\(domain)"),
             ]
             if let cc { headers.append(GmailHeader("Cc", cc)) }
             headers += extra

@@ -98,6 +98,8 @@ public enum LinkCleaner {
         return exactParams.contains(n) || prefixes.contains { n.hasPrefix($0) }
     }
 
+    public static func isWeb(_ url: URL) -> Bool { ["http", "https"].contains(url.scheme?.lowercased() ?? "") && !(url.host ?? "").isEmpty }
+
     /// Follows well-known redirect wrappers, whose real destination is right there in the query.
     public static func unwrap(_ url: URL) -> URL? {
         guard let host = url.host?.lowercased(), let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
@@ -113,7 +115,8 @@ public enum LinkCleaner {
         else if host == "l.instagram.com" { inner = q("u") }
         else if host == "slack-redir.net" { inner = q("url") }
         else if host == "href.li" { inner = URL(string: String(url.absoluteString.drop { $0 != "?" }.dropFirst())) }
-        guard let found = inner else { return nil }
+        // Only another web page: a wrapper can carry anything, and `file:` or `smb:` would open on this Mac.
+        guard let found = inner, isWeb(found) else { return nil }
         return unwrap(found) ?? found
     }
 

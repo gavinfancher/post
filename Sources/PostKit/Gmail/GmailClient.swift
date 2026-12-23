@@ -107,6 +107,8 @@ public enum GmailError: LocalizedError {
     case http(Int, String)
     case badResponse
     case offline
+    /// The connection or Gmail failed after something was sent that must not be sent twice.
+    case unconfirmed
 
     public var errorDescription: String? {
         switch self {
@@ -121,6 +123,7 @@ public enum GmailError: LocalizedError {
             }
         case .badResponse: return "Gmail sent back something post couldn't read."
         case .offline: return "You're offline. Showing what's cached."
+        case .unconfirmed: return "Gmail didn't confirm that, so it may or may not have gone through."
         }
     }
 
@@ -164,9 +167,13 @@ public final class GmailClient: MailService, @unchecked Sendable {
     static let labelFields = "id,name,type,labelListVisibility,messageListVisibility,threadsTotal,threadsUnread,messagesTotal,messagesUnread,color"
     static let historyFields = "history(id,messagesAdded(message(id,threadId,labelIds)),messagesDeleted(message(id,threadId)),labelsAdded(labelIds,message(id,threadId,labelIds)),labelsRemoved(labelIds,message(id,threadId,labelIds))),historyId,nextPageToken"
 
-    public init(tokens: TokenManager) {
+    public convenience init(tokens: TokenManager) { self.init(tokens: tokens, protocols: nil) }
+
+    /// `protocols`: stand-ins for the network, for tests.
+    init(tokens: TokenManager, protocols: [AnyClass]?) {
         self.tokens = tokens
         let c = URLSessionConfiguration.ephemeral
+        if let protocols { c.protocolClasses = protocols }
         c.urlCache = nil
         c.httpCookieStorage = nil
         c.httpShouldSetCookies = false
@@ -180,8 +187,10 @@ public final class GmailClient: MailService, @unchecked Sendable {
 
     struct Empty: Decodable {}
 
+    /// `once`: sending or making something. After a server error or a dropped connection it may have worked,
+    /// so it isn't tried again (that's how one email gets sent twice). Being told to slow down is safe to retry.
     private func request(_ method: String, _ path: String, query: [URLQueryItem] = [], body: Data? = nil,
-                         contentType: String? = nil, base: String = GmailClient.base) async throws -> Data {
+                         contentType: String? = nil, base: String = GmailClient.base, once: Bool = false) async throws -> Data {
         var comps = URLComponents(string: base + path)!
         if !query.isEmpty { comps.queryItems = query }
         var attempt = 0
@@ -197,18 +206,23 @@ public final class GmailClient: MailService, @unchecked Sendable {
             let data: Data, resp: URLResponse
             do { (data, resp) = try await session.data(for: req) }
             catch {
+                if once, [NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost].contains((error as NSError).code) { throw GmailError.unconfirmed }
                 if GmailError.isOffline(error) { throw GmailError.offline }
                 throw error
             }
             guard let http = resp as? HTTPURLResponse else { throw GmailError.badResponse }
             let ms = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e6
             Self.log.debug("\(method, privacy: .public) \(path, privacy: .private) → \(http.statusCode) \(data.count)B \(ms, format: .fixed(precision: 0))ms")
-            switch http.statusCode {
+            // Gmail also says "slow down" as a 403.
+            let status = http.statusCode == 403 && Self.isRateLimit(data) ? 429 : http.statusCode
+            switch status {
             case 200..<300:
                 return data
             case 401 where attempt == 1:
                 forceRefresh = true
                 continue
+            case 500... where once:
+                throw GmailError.unconfirmed
             case 429, 500, 502, 503, 504:
                 if attempt < 4 {
                     let retryAfter = (http.value(forHTTPHeaderField: "Retry-After")).flatMap(Double.init)
@@ -218,7 +232,7 @@ public final class GmailClient: MailService, @unchecked Sendable {
                 }
                 fallthrough
             default:
-                throw GmailError.http(http.statusCode, Self.message(from: data))
+                throw GmailError.http(status, Self.message(from: data))
             }
         }
     }
@@ -229,12 +243,18 @@ public final class GmailClient: MailService, @unchecked Sendable {
 
     private func send<T: Decodable>(_ method: String, _ path: String, json: [String: Any]) async throws -> T {
         let body = try JSONSerialization.data(withJSONObject: json)
-        return try decode(await request(method, path, body: body, contentType: "application/json"))
+        return try decode(await request(method, path, body: body, contentType: "application/json", once: method == "POST"))
     }
 
     private func decode<T: Decodable>(_ data: Data) throws -> T {
         do { return try JSONDecoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data) }
         catch { throw GmailError.badResponse }
+    }
+
+    static func isRateLimit(_ data: Data) -> Bool {
+        struct E: Decodable { struct Inner: Decodable { struct Item: Decodable { var reason: String? }; var errors: [Item]? }; var error: Inner? }
+        let reasons = (try? JSONDecoder().decode(E.self, from: data))?.error?.errors?.compactMap(\.reason) ?? []
+        return reasons.contains { ["rateLimitExceeded", "userRateLimitExceeded"].contains($0) }
     }
 
     static func message(from data: Data) -> String {
@@ -277,7 +297,7 @@ public final class GmailClient: MailService, @unchecked Sendable {
     public func createFilter(_ filter: GmailFilter) async throws -> GmailFilter {
         var f = filter
         f.id = nil
-        return try decode(await request("POST", "settings/filters", body: try JSONEncoder().encode(f), contentType: "application/json"))
+        return try decode(await request("POST", "settings/filters", body: try JSONEncoder().encode(f), contentType: "application/json", once: true))
     }
 
     public func deleteFilter(id: String) async throws {
@@ -369,7 +389,7 @@ public final class GmailClient: MailService, @unchecked Sendable {
         body.append(raw)
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))
         let data = try await request("POST", "messages/send", query: [.init(name: "uploadType", value: "multipart")],
-                                     body: body, contentType: "multipart/related; boundary=\(boundary)", base: Self.uploadBase)
+                                     body: body, contentType: "multipart/related; boundary=\(boundary)", base: Self.uploadBase, once: true)
         return try decode(data)
     }
 

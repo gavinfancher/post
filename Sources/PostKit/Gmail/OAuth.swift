@@ -109,7 +109,7 @@ public enum OAuth {
         let challenge = Data(SHA256.hash(data: Data(verifier.utf8))).base64URLEncodedString()
         let state = randomString(24)
 
-        let server = try LoopbackServer()
+        let server = try LoopbackServer(state: state)
         let port = try await server.start()
         defer { server.stop() }
         let redirect = "http://127.0.0.1:\(port)"
@@ -180,9 +180,17 @@ public enum OAuth {
         req.httpMethod = "POST"
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         req.httpBody = form(params)
-        let (data, _) = try await session.data(for: req)
-        let r = try JSONDecoder().decode(TokenResponse.self, from: data)
+        let (data, resp) = try await session.data(for: req)
+        return try tokens(from: data, status: (resp as? HTTPURLResponse)?.statusCode ?? 0, previousRefresh: previousRefresh)
+    }
+
+    static func tokens(from data: Data, status: Int, previousRefresh: String?) throws -> OAuthTokens {
+        guard let r = try? JSONDecoder().decode(TokenResponse.self, from: data) else {
+            throw OAuthError.server("Google's sign-in service didn't answer properly (\(status)). Try again in a minute.")
+        }
         if let e = r.error {
+            // The saved sign-in has expired or been revoked: the account has to sign in again.
+            if e == "invalid_grant", previousRefresh != nil { throw GmailError.http(400, "invalid_grant") }
             throw OAuthError.server(r.error_description.map { "\(e): \($0)" } ?? e)
         }
         guard let access = r.access_token else { throw OAuthError.server("Google sent no access token.") }
@@ -243,7 +251,11 @@ final class LoopbackServer: @unchecked Sendable {
     private var callback: CheckedContinuation<String, Error>?
     private var pending: Result<String, Error>?
 
-    init() throws {
+    /// Only an answer carrying this counts: anything else on this Mac, or a web page, can reach the port too.
+    private let state: String
+
+    init(state: String) throws {
+        self.state = state
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
         params.acceptLocalOnly = true
@@ -315,13 +327,15 @@ final class LoopbackServer: @unchecked Sendable {
         let line = request.components(separatedBy: "\r\n").first ?? ""
         let parts = line.split(separator: " ")
         let target = parts.count >= 2 ? String(parts[1]) : "/"
-        let isCallback = target.hasPrefix("/?") || target.hasPrefix("/oauth")
+        let items = URLComponents(string: "http://x\(target)")?.queryItems ?? []
+        let isCallback = items.contains { $0.name == "state" && $0.value == state }
+        let failed = items.contains { $0.name == "error" }
         let body = isCallback
             ? """
               <!doctype html><meta charset="utf-8"><title>post</title>
               <body style="background:#0b0c0c;color:#ececea;font:15px -apple-system,system-ui,sans-serif;display:grid;place-items:center;height:90vh;margin:0">
               <div style="text-align:center"><p style="font:600 13px ui-monospace,monospace;letter-spacing:3px;color:#ef8a73">POST</p>
-              <p>You're signed in. You can close this tab and go back to post.</p></div></body>
+              <p>\(failed ? "You're not signed in." : "Google answered.") You can close this tab and go back to post.</p></div></body>
               """
             : "Not found"
         let status = isCallback ? "200 OK" : "404 Not Found"

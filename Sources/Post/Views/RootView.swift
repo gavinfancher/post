@@ -34,6 +34,9 @@ struct RootView: View {
         }
         .sheet(item: $model.linkPrompt) { p in LinkPromptView(prompt: p) }
         .sheet(item: $model.rawSource) { r in RawSourceView(source: r) }
+        .onChange(of: model.prefs.fileError, initial: true) { _, e in
+            if let e { model.show(e, error: true, seconds: 12) }
+        }
         .onOpenURL { url in
             guard url.scheme?.lowercased() == "mailto" else { return }
             let p = UnsubscribeOptions.mailtoParts(url)

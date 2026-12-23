@@ -75,6 +75,11 @@ final class Preferences {
         saveTask?.cancel()
         let data = ConfigFile.encode(config)
         guard data != lastWritten || !FileManager.default.fileExists(atPath: url.path) else { return }
+        // A typo in the file must not cost you the rest of it (accounts, rules).
+        if ConfigFile.isUnreadable(at: url) {
+            fileError = "config.json has a mistake in it, so post left it alone and isn't saving settings. Fix it (post config check says where) or move it away."
+            return
+        }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: url, options: .atomic)
