@@ -455,7 +455,7 @@ struct SidebarView: View {
                 folder: folder,
                 toggleFavorite: {
                     prefs.update { c in
-                        if let i = favoriteIndex { c.sidebar.favorites.remove(at: i) }
+                        if let i = favoriteIndex { if c.sidebar.favorites.indices.contains(i) { c.sidebar.favorites.remove(at: i) } }
                         else if let i = c.sidebar.favorites.firstIndex(where: same) { c.sidebar.favorites.remove(at: i) }
                         else if let fav { c.sidebar.favorites.append(fav) }
                     }

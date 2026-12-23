@@ -6,7 +6,7 @@ run:          ## run post from source (your accounts)
 demo:         ## run post with two made-up accounts, offline
 	swift run $$(./scripts/sdk-flags.sh) Post --demo
 
-test:         ## PostKit tests: parsing, building, the privacy filters
+test:         ## PostKit (parsing, building, privacy filters) and the app on made-up accounts
 	swift test
 
 app:          ## build build/post.app (needed for notifications and as a mailto: handler)

@@ -40,8 +40,8 @@ public enum MessageBuilder {
         if !m.bcc.isEmpty { h.append("Bcc: \(addressList(m.bcc))") }
         h.append("Subject: \(HeaderCoding.encode(m.subject))")
         h.append("Date: \(rfc2822(date))")
-        if let r = m.inReplyTo?.nonEmpty { h.append("In-Reply-To: \(HeaderCoding.oneLine(r))") }
-        if let r = m.references?.nonEmpty { h.append("References: \(HeaderCoding.oneLine(r))") }
+        if let r = m.inReplyTo?.nonEmpty { h.append("In-Reply-To: \(HeaderCoding.ids(r))") }
+        if let r = m.references?.nonEmpty { h.append("References: \(HeaderCoding.ids(r))") }
         h.append("MIME-Version: 1.0")
 
         var out = ""
@@ -87,7 +87,7 @@ public enum MessageBuilder {
     }
 
     static func normalizeNewlines(_ s: String) -> String {
-        s.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "\r\n")
+        s.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").replacingOccurrences(of: "\n", with: "\r\n")
     }
 
     private static let dateFormatter: DateFormatter = {
@@ -123,7 +123,9 @@ public enum ReplyBuilder {
         case .reply, .replyAll:
             subject = prefixed(subject, "Re:")
             let fromMe = m.from.email.lowercased() == mine
-            to = fromMe ? m.to : (m.replyTo.isEmpty ? [m.from] : m.replyTo)
+            let asked = m.replyTo.filter { $0.id != mine }
+            // A form that names you as its own Reply-To still gets its answer.
+            to = fromMe ? m.to : (asked.isEmpty ? [m.from] : asked)
             if mode == .replyAll {
                 var seen = Set(to.map(\.id))
                 seen.insert(mine)
@@ -132,7 +134,6 @@ public enum ReplyBuilder {
                     cc.append(a)
                 }
             }
-            to = to.filter { $0.id != mine || fromMe }
         case .forward:
             subject = prefixed(subject, "Fwd:")
         }
@@ -141,7 +142,8 @@ public enum ReplyBuilder {
         let body: String
         switch mode {
         case .reply, .replyAll:
-            let quoted = m.plainBody.split(separator: "\n", omittingEmptySubsequences: false)
+            // "\r\n" is one Character in Swift, so it has to go before splitting on "\n".
+            let quoted = m.plainBody.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false)
                 .map { $0.isEmpty ? ">" : "> \($0)" }.joined(separator: "\n")
             body = "\n\(sig)\n\nOn \(longDate(m.date)), \(m.from.readable) wrote:\n\(quoted)\n"
         case .forward:

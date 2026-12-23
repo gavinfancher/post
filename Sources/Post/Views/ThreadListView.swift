@@ -160,6 +160,7 @@ struct ThreadListView: View {
         if !ids.isEmpty, ids.allSatisfy({ !model.isConnected($0) }) {
             return "Not signed in on this Mac, so there's no mail to show. Sign in again from the sidebar."
         }
+        if model.offline { return "You're offline, and this isn't saved on this Mac." }
         if model.unreadOnly { return model.activeSearch != nil ? "Nothing unread matches that search." : "Nothing unread here." }
         if model.activeSearch != nil { return "Nothing matches that search." }
         switch model.mailbox.systemBox {

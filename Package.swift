@@ -24,6 +24,12 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
+            name: "PostTests",
+            dependencies: ["Post", "PostKit"],
+            path: "Tests/PostTests",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
             name: "PostKitTests",
             dependencies: ["PostKit"],
             path: "Tests/PostKitTests",

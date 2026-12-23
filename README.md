@@ -151,7 +151,7 @@ speed is a Go exception.
 
 ```sh
 make demo     # two made-up accounts, entirely offline
-make test     # PostKit tests
+make test     # all the tests: PostKit, and the app on made-up accounts
 make app      # build/post.app (notifications and mailto: only work from the app bundle)
 # once: an Apple Development certificate (free; Xcode > Settings > Accounts > Manage Certificates),
 # so rebuilds keep their keychain access. Without one, each rebuild asks you to sign in again.

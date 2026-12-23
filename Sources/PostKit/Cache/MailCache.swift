@@ -41,8 +41,8 @@ public actor MailCache {
     }
 
     /// `messages`: the one-email-per-row cache, kept apart because its rows are emails, not conversations.
-    public static func defaultURL(demo: Bool = false, messages: Bool = false) -> URL {
-        defaultDirectory().appendingPathComponent((demo ? "demo" : "mail") + (messages ? "-messages" : "") + ".sqlite")
+    public static func defaultURL(demo: Bool = false, messages: Bool = false, in directory: URL? = nil) -> URL {
+        (directory ?? defaultDirectory()).appendingPathComponent((demo ? "demo" : "mail") + (messages ? "-messages" : "") + ".sqlite")
     }
 
     private let ephemeral: Bool

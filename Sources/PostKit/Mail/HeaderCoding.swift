@@ -9,19 +9,32 @@ public enum HeaderCoding {
         guard s.contains("=?") else { return s }
         // Whitespace between two encoded words is not part of the text.
         let joined = gap.replace(in: s, with: "$1$2")
-        return word.replace(in: joined) { m, ns in
-            let charset = m.group(1, in: ns) ?? "utf-8"
-            let enc = (m.group(2, in: ns) ?? "B").uppercased()
-            let text = m.group(3, in: ns) ?? ""
-            let bytes: Data?
-            if enc == "B" {
-                bytes = Data(base64Encoded: padded(text))
-            } else {
-                bytes = qDecode(text)
-            }
-            guard let data = bytes else { return ns.substring(with: m.range) }
-            return TextDecoding.decode(data, charset: charset.components(separatedBy: "*").first)
+        let ns = joined as NSString
+        var out = "", end = 0
+        // Neighbors in the same charset are decoded together: some senders split a letter between two words.
+        var run = Data(), charset = ""
+        func flush() {
+            if !run.isEmpty { out += TextDecoding.decode(run, charset: charset) }
+            run = Data()
         }
+        for m in word.matches(in: joined, range: NSRange(location: 0, length: ns.length)) {
+            let c = (m.group(1, in: ns) ?? "utf-8").components(separatedBy: "*")[0].lowercased()
+            let text = m.group(3, in: ns) ?? ""
+            if m.range.location > end || c != charset { flush() }
+            out += ns.substring(with: NSRange(location: end, length: m.range.location - end))
+            charset = c
+            end = NSMaxRange(m.range)
+            if m.group(2, in: ns)?.uppercased() == "Q" {
+                run.append(qDecode(text))
+            } else if let d = Data(base64Encoded: padded(text)) {
+                run.append(d)
+            } else {
+                flush()
+                out += ns.substring(with: m.range)
+            }
+        }
+        flush()
+        return out + ns.substring(from: end)
     }
 
     /// The text on one line, control characters gone. An encoded word can hide a line break, and one that
@@ -33,10 +46,20 @@ public enum HeaderCoding {
             .split(separator: " ").joined(separator: " ")
     }
 
+    static let longest = 800
+
+    /// Message ids, one to a line when they're too long for one. An id too long for a line of its own is dropped.
+    static func ids(_ text: String) -> String {
+        let s = oneLine(text)
+        guard s.utf8.count > longest else { return s }
+        return s.split(separator: " ").filter { $0.utf8.count <= longest }.joined(separator: "\r\n ")
+    }
+
     /// Encode a header value if it has anything but ASCII; ASCII is returned as it is (on one line).
+    /// Very long text is encoded too, since a line of mail can't pass 998 characters.
     public static func encode(_ text: String) -> String {
         let s = oneLine(text)
-        guard s.unicodeScalars.contains(where: { !$0.isASCII }) else { return s }
+        guard s.utf8.count > longest || s.unicodeScalars.contains(where: { !$0.isASCII }) else { return s }
         var words: [String] = []
         var chunk = ""
         for ch in s {

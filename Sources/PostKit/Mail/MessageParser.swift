@@ -107,37 +107,97 @@ public enum MessageParser {
         return m.group(2, in: ns) ?? m.group(3, in: ns)
     }
 
-    /// Walks the MIME tree: the first text/html and text/plain bodies, then every file.
+    private static let cidUse = NSRegularExpression("cid:([^\"'\\s<>)]+)", [.caseInsensitive])
+
+    /// The Content-IDs the HTML shows, as written and with their escapes undone.
+    static func usedImages(_ html: String) -> Set<String> {
+        let ns = html as NSString
+        var ids = Set<String>()
+        for m in cidUse.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
+            guard let raw = m.group(1, in: ns) else { continue }
+            let id = HTMLText.decodeEntities(raw)
+            ids.insert(id)
+            if let plain = id.removingPercentEncoding { ids.insert(plain) }
+        }
+        return ids
+    }
+
+    /// Walks the MIME tree. Everything in the mail ends up somewhere you can see it: in the body, or as an
+    /// attachment.
     struct Walker {
+        /// One stretch of the body: as HTML, as text, or as both (alternatives of each other).
+        struct Body { var html: String?; var text: String? }
+
         let messageId: String
-        var html: String?
-        var text: String?
-        var attachments: [MailAttachment] = []
-        var inline: [MailAttachment] = []
+        private var bodies: [Body] = []
+        private var files: [MailAttachment] = []
+        private var images: [MailAttachment] = []
+
+        init(messageId: String) { self.messageId = messageId }
+
+        /// The whole body as HTML, if any of it is; stretches that are only text are kept as they were typed.
+        var html: String? {
+            guard bodies.contains(where: { $0.html != nil }) else { return nil }
+            return bodies.map { b in
+                b.html ?? "<div style=\"white-space:pre-wrap\">\(HTMLText.escape(b.text ?? ""))</div>"
+            }.joined()
+        }
+        /// The whole body as text, if any of it came as text.
+        var text: String? {
+            guard bodies.contains(where: { $0.text != nil }) else { return nil }
+            return bodies.map { $0.text ?? HTMLText.toPlainText($0.html ?? "") }.joined(separator: "\n\n")
+        }
+        /// Embedded images the body shows. The rest are attachments.
+        var inline: [MailAttachment] { split.inline }
+        var attachments: [MailAttachment] { split.attachments }
+
+        private var split: (inline: [MailAttachment], attachments: [MailAttachment]) {
+            guard !images.isEmpty else { return ([], files) }
+            let used = html.map(MessageParser.usedImages) ?? []
+            func shown(_ a: MailAttachment) -> Bool { a.contentId.map(used.contains) ?? false }
+            return (images.filter(shown), images.filter { !shown($0) } + files)
+        }
 
         mutating func walk(_ part: GmailMessagePart) {
             let mime = (part.mimeType ?? "text/plain").lowercased()
+            if mime == "multipart/alternative" {
+                // The same thing in several forms: one body, not one after another.
+                var both = Body()
+                for p in part.parts ?? [] {
+                    var w = Walker(messageId: messageId)
+                    w.walk(p)
+                    if let h = w.html { both.html = h }
+                    if both.text == nil || (w.html == nil && w.text != nil && both.html != nil) { both.text = w.text ?? both.text }
+                    files += w.files
+                    images += w.images
+                }
+                if both.html != nil || both.text != nil { bodies.append(both) }
+                return
+            }
             if mime.hasPrefix("multipart/") {
                 for p in part.parts ?? [] { walk(p) }
                 return
             }
             let disposition = (part.header("Content-Disposition") ?? "").lowercased()
-            let filename = HeaderCoding.decode(part.filename ?? "").trimmed
+            let filename = HeaderCoding.oneLine(HeaderCoding.decode(part.filename ?? "")).trimmed
             let isFile = !filename.isEmpty || disposition.hasPrefix("attachment")
             let charset = MessageParser.param("charset", in: part.header("Content-Type"))
 
-            if !isFile, mime == "text/html" || mime == "text/plain" {
-                guard let data = part.body?.data.flatMap({ Data(base64URLEncoded: $0) }) else { return }
+            if !isFile, mime == "text/html" || mime == "text/plain",
+               let data = part.body?.data.flatMap({ Data(base64URLEncoded: $0) }) {
                 let body = TextDecoding.decode(data, charset: charset)
-                if mime == "text/html" { html = html.map { $0 + body } ?? body }
-                else if text == nil { text = body }
+                bodies.append(mime == "text/html" ? Body(html: body) : Body(text: body))
                 return
             }
-            if mime == "message/rfc822" && part.parts != nil {
-                for p in part.parts ?? [] { walk(p) }
+            guard part.body?.attachmentId != nil || part.body?.data != nil else {
+                // An email inside this one is a file like any other, never part of what this sender wrote.
+                // When Gmail gives no file for it (some bounces), it's shown under a heading of its own.
+                if mime == "message/rfc822", let inner = part.parts, !inner.isEmpty {
+                    bodies.append(Body(text: "---------- Attached message ---------"))
+                    for p in inner { walk(p) }
+                }
                 return
             }
-            guard part.body?.attachmentId != nil || part.body?.data != nil else { return }
             let cid = part.header("Content-ID")?.trimmingCharacters(in: CharacterSet(charactersIn: "<> "))
             let att = MailAttachment(
                 id: part.partId ?? UUID().uuidString,
@@ -150,13 +210,20 @@ public enum MessageParser {
                 data: part.body?.data.flatMap { Data(base64URLEncoded: $0) }
             )
             if cid != nil, mime.hasPrefix("image/"), !disposition.hasPrefix("attachment") {
-                inline.append(att)
+                images.append(att)
             } else {
-                attachments.append(att)
+                files.append(att)
             }
         }
 
         func defaultName(_ mime: String) -> String {
+            switch mime {
+            case "text/calendar": return "invite.ics"
+            case "text/plain": return "message.txt"
+            case "text/html": return "message.html"
+            case "message/rfc822": return "message.eml"
+            default: break
+            }
             let ext = mime.split(separator: "/").last.map(String.init) ?? "bin"
             return "attachment.\(ext == "octet-stream" ? "bin" : ext)"
         }

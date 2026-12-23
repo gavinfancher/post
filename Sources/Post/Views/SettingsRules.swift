@@ -153,7 +153,7 @@ struct RulesSettings: View {
             .buttonStyle(.plain)
             .opacity(r.enabled ? 1 : 0.55)
             .help(r.isComplete ? r.summary : "Edit this rule")
-            Toggle("", isOn: Binding(get: { r.enabled }, set: { v in model.prefs.update { $0.rules[i].enabled = v } }))
+            Toggle("", isOn: Binding(get: { r.enabled }, set: { v in model.prefs.update { if $0.rules.indices.contains(i) { $0.rules[i].enabled = v } } }))
                 .labelsHidden().disabled(!r.isComplete)
                 .help(r.isComplete ? (r.enabled ? "On: in Gmail" : "Off: kept here, not in Gmail") : "Say which mail first")
             IconButton(symbol: "ellipsis", help: "Edit, move, duplicate, run or delete") { more(i, among: among) }
@@ -325,7 +325,11 @@ struct RuleEditor: View {
     @State private var newFolder = false
     @FocusState private var focus: Condition?
 
-    private var rule: Config.Rule { model.prefs.config.rules[index] }
+    /// Empty for the moment it takes to close, if the rule was deleted from the file meanwhile.
+    private var rule: Config.Rule {
+        let all = model.prefs.config.rules
+        return all.indices.contains(index) ? all[index] : Config.Rule()
+    }
     private func set(_ change: @escaping (inout Config.Rule) -> Void) {
         model.prefs.update { c in if c.rules.indices.contains(index) { change(&c.rules[index]) } }
     }

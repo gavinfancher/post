@@ -105,6 +105,8 @@ final class AppModel {
     var listError: String?
     private var pageTokens: [String: String] = [:]
     private var listGeneration = 0
+    /// The last refresh of the list didn't work, so what's shown may be out of date.
+    @ObservationIgnored private var behind = false
     var searchText = ""
     private(set) var activeSearch: String?
     /// The list shows only unread email (any box, and search too). Stays on from box to box.
@@ -121,11 +123,15 @@ final class AppModel {
 
     // Selection and reading
     var selection: Set<ThreadKey> = []
+    /// Where a selection starts, and the end that ⇧↑ and ⇧↓ move.
     private var anchor: ThreadKey?
+    private var cursor: ThreadKey?
     var detail: ThreadDetail?
     var detailLoading = false
     var detailError: String?
     private var detailTask: Task<Void, Never>?
+    /// What `detailTask` is loading, or loaded.
+    @ObservationIgnored private var opening: ThreadKey?
     var allowedRemote: Set<String> = []
     var showQuotes: Set<String> = []
     /// Embedded (cid:) images per message id, already turned into data: URIs.
@@ -148,11 +154,16 @@ final class AppModel {
     let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("\(AppModel.tempPrefix)\(ProcessInfo.processInfo.processIdentifier)")
     private static let tempPrefix = "com.gavinfancher.post-"
 
-    private init() {
+    /// Where the caches are, when it's not the usual place (the tests).
+    private let cacheDirectory: URL?
+
+    /// The app uses `shared`. The tests make their own, with settings and caches of their own.
+    init(prefs: Preferences? = nil, cacheDirectory: URL? = nil) {
         let demo = CommandLine.arguments.contains("--demo") || ProcessInfo.processInfo.environment["POST_DEMO"] == "1"
-        prefs = Preferences(readOnly: demo)
-        prefs.onChange = { [weak self] old, new in self?.configChanged(from: old, to: new) }
-        AppearanceController.shared.apply(prefs.config.appearance)
+        self.prefs = prefs ?? Preferences(readOnly: demo)
+        self.cacheDirectory = cacheDirectory
+        self.prefs.onChange = { [weak self] old, new in self?.configChanged(from: old, to: new) }
+        AppearanceController.shared.apply(self.prefs.config.appearance)
     }
 
     // MARK: start-up
@@ -171,18 +182,23 @@ final class AppModel {
     }
 
     func startDemo() async {
-        isDemo = true
         let personal = DemoMailService(email: "alex@example.com", seed: .personal)
         let work = DemoMailService(email: "alex@work.example.org", seed: .work)
+        await start(accounts: [Config.Account(email: personal.email, color: "coral", name: "Alex Rivera"),
+                               Config.Account(email: work.email, color: "sky", name: "Alex Rivera",
+                                              signature: "Alex Rivera\nPlatform team")],
+                    services: [personal, work])
+    }
+
+    /// Runs on these made-up accounts: no keychain, no Google. The demo and the tests.
+    func start(accounts: [Config.Account], services made: [MailService]) async {
+        started = true
+        isDemo = true
         // The demo shares your settings but never saves them, and its accounts live only in memory.
-        prefs.update {
-            $0.accounts = [Config.Account(email: personal.email, color: "coral", name: "Alex Rivera"),
-                           Config.Account(email: work.email, color: "sky", name: "Alex Rivera",
-                                          signature: "Alex Rivera\nPlatform team")]
-        }
-        services = [personal.email: mode(personal), work.email: mode(work)]
+        prefs.update { $0.accounts = accounts }
+        for (a, s) in zip(accounts, made) { services[a.id] = mode(s) }
         // Demo mail is made up fresh each launch (its ids repeat), so its cache starts empty each time.
-        for m in [false, true] { try? MailCache.clear(at: MailCache.defaultURL(demo: true, messages: m)) }
+        for m in [false, true] { try? MailCache.clear(at: MailCache.defaultURL(demo: true, messages: m, in: cacheDirectory)) }
         openCache()
         await afterAccountsChanged()
     }
@@ -274,8 +290,8 @@ final class AppModel {
                     if await self.labels[a] != nil, await self.historyIds[a] != nil {
                         await self.catchUp(a)
                     } else {
+                        await self.baselineHistory(a) // first, so nothing that arrives meanwhile is missed
                         await self.refreshLabels(a)
-                        await self.baselineHistory(a)
                     }
                 }
             }
@@ -292,7 +308,7 @@ final class AppModel {
         guard let s = services[a], let since = historyIds[a] else { return }
         do {
             let d = try await s.history(since: since)
-            setHistory(a, d.historyId)
+            defer { if services[a] != nil { setHistory(a, d.historyId) } }
             if let cache, !d.deletedMessages.isEmpty { await cache.removeMessages(account: a, ids: d.deletedMessages) }
             if d.reset { await refreshLabels(a) }
             else if !d.touchedLabels.isEmpty { await refreshLabels(a, only: d.touchedLabels) }
@@ -329,9 +345,9 @@ final class AppModel {
     // MARK: cache
 
     /// The local cache for this view: conversations and single emails are cached apart.
-    private var cacheURL: URL { MailCache.defaultURL(demo: isDemo, messages: !config.reading.conversations) }
+    private var cacheURL: URL { MailCache.defaultURL(demo: isDemo, messages: !config.reading.conversations, in: cacheDirectory) }
     /// The other view's. What you clear, turn off or remove goes from both.
-    private var otherCacheURL: URL { MailCache.defaultURL(demo: isDemo, messages: config.reading.conversations) }
+    private var otherCacheURL: URL { MailCache.defaultURL(demo: isDemo, messages: config.reading.conversations, in: cacheDirectory) }
 
     /// A Gmail service as the list wants it: one row per email (MessageModeService) unless
     /// `reading.conversations` is on.
@@ -346,7 +362,7 @@ final class AppModel {
         openCache()
         threads = []
         selection = []
-        detail = nil
+        closeDetail()
         waiting = []
         reindex()
         await reload()
@@ -493,7 +509,7 @@ final class AppModel {
         updateBadge()
         refreshCacheStats()
         if mailbox.accountId == id { mailbox = .unifiedInbox }
-        detail = nil
+        closeDetail()
         selection = []
         await reload()
     }
@@ -544,6 +560,7 @@ final class AppModel {
         labelRefreshTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 800_000_000)
             guard !Task.isCancelled, let self else { return }
+            self.labelRefreshTask = nil // from here on it finishes: the next one starts its own
             let work = self.labelRefresh
             self.labelRefresh = [:]
             for (a, ids) in work { await self.refreshLabels(a, only: ids) }
@@ -616,12 +633,15 @@ final class AppModel {
         let affected = userLabels(account).filter { $0.name == path || $0.name.hasPrefix(path + "/") }
             .sorted { $0.name.count < $1.name.count } // parents first
         let moved: @Sendable (String) -> String = { name in name == path ? target : target + name.dropFirst(path.count) }
-        if userLabels(account).contains(where: { $0.name.caseInsensitiveCompare(target) == .orderedSame }) {
+        guard !target.hasPrefix(path + "/") else { return } // into itself
+        if userLabels(account).contains(where: { l in
+            l.name.caseInsensitiveCompare(target) == .orderedSame && !affected.contains { $0.id == l.id }
+        }) {
             show("There's already a folder called \(FolderNode.lastComponent(target)) there.", error: true)
             return
         }
         // Show it now: rename the folders here, then tell Gmail. If Gmail says no, put it all back.
-        let oldLabels = labels[account], oldSidebar = config.sidebar, oldMailbox = mailbox
+        let oldLabels = labels[account], oldMailbox = mailbox
         let ids = Set(affected.map(\.id))
         labels[account] = labels[account]?.map { l in
             var l = l
@@ -629,9 +649,9 @@ final class AppModel {
             return l
         }
         labelIndex[account] = nil
-        do {
+        func swapNames(_ old: String, _ new: String) {
             prefs.update { c in
-                func fix(_ p: String) -> String { p == path || p.hasPrefix(path + "/") ? moved(p) : p }
+                func fix(_ p: String) -> String { p == old || p.hasPrefix(old + "/") ? new + p.dropFirst(old.count) : p }
                 c.sidebar.hiddenFolders = c.sidebar.hiddenFolders.map(fix)
                 c.sidebar.folderOrder = c.sidebar.folderOrder.map(fix)
                 c.sidebar.closedFolders = c.sidebar.closedFolders.map(fix)
@@ -639,6 +659,9 @@ final class AppModel {
                     if let f = c.sidebar.favorites[i].folder { c.sidebar.favorites[i].folder = fix(f) }
                 }
             }
+        }
+        do {
+            swapNames(path, target)
             if case .label(let id, let name) = mailbox.kind, name == path || name.hasPrefix(path + "/") {
                 mailbox = Mailbox(accountId: mailbox.accountId, kind: .label(id: id, name: moved(name)))
             }
@@ -650,12 +673,20 @@ final class AppModel {
                 let newName = moved(l.name)
                 _ = try await withTimeout(limit) { try await s.renameLabel(id: l.id, name: newName) }
             }
+            // Rules that file into it follow, now that Gmail has the new name; with the old one they'd make
+            // the old folder again.
+            prefs.update { c in
+                for i in c.rules.indices where c.rules[i].applies(to: account) {
+                    guard let f = c.rules[i].then.folder, f == path || f.hasPrefix(path + "/") else { continue }
+                    c.rules[i].then.folder = moved(f)
+                }
+            }
             await cache?.putLabels(account: account, labels[account] ?? [])
         } catch {
             labels[account] = oldLabels
             labelIndex[account] = nil
-            prefs.update { $0.sidebar = oldSidebar }
-            mailbox = oldMailbox
+            swapNames(target, path)
+            if mailbox.accountId == oldMailbox.accountId, mailbox.labelIds == oldMailbox.labelIds { mailbox = oldMailbox }
             show("Couldn't change \(FolderNode.lastComponent(path)): \(error.localizedDescription)", error: true)
             // Some renames may have gone through before the failure: find out what Gmail has.
             Task { await refreshLabels(account) }
@@ -669,7 +700,7 @@ final class AppModel {
         let rules = config.rules.filter { r in
             guard let f = r.then.folder?.nilIfBlank, r.enabled, r.account == nil || r.account == account else { return false }
             return f == path || f.hasPrefix(path + "/")
-        }.map(\.name)
+        }.map(\.displayName)
         return (inside, rules)
     }
 
@@ -700,6 +731,7 @@ final class AppModel {
                 c.rules[i].enabled = false
             }
         }
+        let without = config
         let n = affected.count
         show(n == 1 ? "Deleted the folder \(FolderNode.lastComponent(path)). Its mail is still in Archive." : "Deleted \(FolderNode.lastComponent(path)) and the \(n - 1) folder\(n == 2 ? "" : "s") inside it. Their mail is still in Archive.")
         do {
@@ -712,8 +744,15 @@ final class AppModel {
         } catch {
             labels[account] = oldLabels
             labelIndex[account] = nil
-            prefs.update { c in c.sidebar = oldConfig.sidebar; c.rules = oldConfig.rules }
-            if mailbox != oldMailbox { select(oldMailbox) }
+            // Back as they were, except what you've changed since.
+            prefs.update { c in
+                func back<T: Equatable>(_ kp: WritableKeyPath<Config, T>) {
+                    if c[keyPath: kp] == without[keyPath: kp] { c[keyPath: kp] = oldConfig[keyPath: kp] }
+                }
+                back(\.sidebar.hiddenFolders); back(\.sidebar.folderOrder); back(\.sidebar.closedFolders)
+                back(\.sidebar.favorites); back(\.rules)
+            }
+            if mailbox == .system(.inbox, account), mailbox != oldMailbox { select(oldMailbox) }
             show("Couldn't delete \(FolderNode.lastComponent(path)): \(error.localizedDescription)", error: true)
             Task { await refreshLabels(account) } // some may be gone already
         }
@@ -777,7 +816,7 @@ final class AppModel {
         activeSearch = nil
         searchText = ""
         selection = []
-        detail = nil
+        closeDetail()
         Task { await reload() }
     }
 
@@ -785,7 +824,7 @@ final class AppModel {
         let q = text.trimmingCharacters(in: .whitespacesAndNewlines)
         activeSearch = q.isEmpty ? nil : q
         selection = []
-        detail = nil
+        closeDetail()
         Task { await reload() }
     }
 
@@ -816,7 +855,7 @@ final class AppModel {
     /// one small request per account.
     func reload(silent: Bool = false) async {
         listGeneration += 1
-        let gen = listGeneration
+        let gen = listGeneration, asked = Date()
         let accts = scopeAccounts
         /// Whether the list on screen is this box's, so an account that fails can keep its rows.
         var showing = silent
@@ -869,6 +908,8 @@ final class AppModel {
             }
         }
         guard gen == listGeneration else { return }
+        merged = updated(merged, since: asked)
+        behind = wentOffline || !errors.isEmpty
         loading = false
         offline = wentOffline
         if wentOffline && !silent && tokens.isEmpty && !merged.isEmpty {
@@ -1006,23 +1047,31 @@ final class AppModel {
         if command {
             if selection.contains(key) { selection.remove(key) } else { selection.insert(key) }
             anchor = key
-        } else if shift, let a = anchor,
-                  let i = threadIndex[a], let j = threadIndex[key] {
-            selection = Set(threads[min(i, j)...max(i, j)].map(\.key))
+            cursor = key
+        } else if shift, let r = range(to: key) {
+            selection = r
+            cursor = key
         } else {
             selection = [key]
             anchor = key
+            cursor = key
         }
         selectionChanged()
     }
 
+    /// Everything from the anchor to `key`.
+    private func range(to key: ThreadKey) -> Set<ThreadKey>? {
+        guard let i = anchor.flatMap({ threadIndex[$0] }), let j = threadIndex[key] else { return nil }
+        return Set(threads[min(i, j)...max(i, j)].map(\.key))
+    }
+
     func moveSelection(_ delta: Int, extend: Bool = false) {
         guard !threads.isEmpty else { return }
-        let current = anchor.flatMap { threadIndex[$0] }
+        let current = (cursor ?? anchor).flatMap { threadIndex[$0] }
         let next = current.map { max(0, min(threads.count - 1, $0 + delta)) } ?? (delta > 0 ? 0 : threads.count - 1)
         let key = threads[next].key
-        if extend { selection.insert(key) } else { selection = [key] }
-        anchor = key
+        if extend, let r = range(to: key) { selection = r } else { selection = [key]; anchor = key }
+        cursor = key
         selectionChanged()
     }
 
@@ -1034,8 +1083,8 @@ final class AppModel {
     private func selectionChanged() {
         if selection.count == 1, let k = selection.first {
             open(k)
-        } else if selection.isEmpty {
-            detail = nil
+        } else {
+            closeDetail() // none, or several: the pane shows what you can do with them
         }
     }
 
@@ -1053,12 +1102,24 @@ final class AppModel {
     /// Opens a conversation. Cached messages show at once; then a `format=minimal` request (ids and
     /// labels only) checks what's current, and only messages post hasn't seen are downloaded.
     func open(_ key: ThreadKey) {
-        if detail?.key == key { return }
+        if detail?.key == key {
+            // Back to the one that's still showing: whatever else was on its way isn't wanted now.
+            if opening != key { detailTask?.cancel(); detailLoading = false }
+            opening = key
+            detailError = nil
+            return
+        }
         detailTask?.cancel()
+        opening = key
         detailError = nil
+        guard let s = services[key.accountId] else {
+            detail = nil
+            detailLoading = false
+            detailError = accountErrors[key.accountId] ?? "\(key.accountId) isn't signed in."
+            return
+        }
         detailLoading = true
         detailTask = Task {
-            guard let s = services[key.accountId] else { return }
             let cached = await cache?.messages(account: key.accountId, thread: key.threadId) ?? []
             guard !Task.isCancelled else { return }
             if !cached.isEmpty { show(thread: key, cached, fresh: false) }
@@ -1084,6 +1145,15 @@ final class AppModel {
                 }
             }
         }
+    }
+
+    /// Empties the reading pane, and stops what was being loaded for it.
+    private func closeDetail() {
+        detailTask?.cancel()
+        opening = nil
+        detail = nil
+        detailLoading = false
+        detailError = nil
     }
 
     private func fetchWhole(_ key: ThreadKey, _ s: MailService) async throws -> [GmailMessage] {
@@ -1197,9 +1267,10 @@ final class AppModel {
         if let hit = inlineMaps[m.id] { return hit }
         let s = services[m.accountId]
         var map: [String: String] = [:]
+        var missing = false
         for p in m.inlineParts {
             guard let cid = p.contentId else { continue }
-            let part = p.attachmentId ?? cid
+            let part = "part:" + p.id // Gmail hands out a new attachment id every time
             var data = p.data
             if data == nil { data = await cache?.file(account: m.accountId, message: m.id, part: part) }
             if data == nil, let aid = p.attachmentId, let s {
@@ -1208,8 +1279,11 @@ final class AppModel {
             }
             if let data, data.count < 8_000_000 {
                 map[cid] = "data:\(p.mimeType);base64,\(data.base64EncodedString())"
+            } else if data == nil {
+                missing = true
             }
         }
+        if missing { return map } // offline, say: try again the next time it's opened
         if inlineMaps.count > 300 { inlineMaps.removeAll() }
         inlineMaps[m.id] = map
         return map
@@ -1255,6 +1329,8 @@ final class AppModel {
         perform(unread ? .markRead : .markUnread)
     }
 
+    private func isKnown(_ key: ThreadKey) -> Bool { threadIndex[key] != nil || detail?.key == key }
+
     func labelsOf(_ key: ThreadKey) -> Set<String> {
         if let i = threadIndex[key] { return threads[i].labelIds }
         if let d = detail, d.key == key { return d.labelIds }
@@ -1285,7 +1361,10 @@ final class AppModel {
 
     func apply(_ action: ThreadAction, to keys: [ThreadKey], quiet: Bool = false, isUndo: Bool = false) async {
         let (add, remove, verb) = changes(action)
-        let before = Dictionary(keys.map { ($0, labelsOf($0)) }, uniquingKeysWith: { a, _ in a })
+        // Only for those whose labels are known: "none" would have undo take every folder off the rest.
+        let before = Dictionary(keys.filter(isKnown).map { ($0, labelsOf($0)) }, uniquingKeysWith: { a, _ in a })
+        let change = Change(keys: Set(keys), add: add, remove: remove)
+        changes.append(change)
 
         // Optimistic: change the rows and the open thread now, then tell Gmail.
         let firstIndex = keys.compactMap { threadIndex[$0] }.min()
@@ -1307,7 +1386,10 @@ final class AppModel {
             if remove.contains(Gmail.unread) { for i in d.messages.indices { d.messages[i].labelIds.remove(Gmail.unread) } }
             detail = d
         }
-        if activeSearch == nil {
+        // Reading an email doesn't take it out of the Unread box until the list is next refreshed. (It
+        // would open the next one, which would be read too, and so on down to the last.)
+        let onlyRead = add + remove == [Gmail.unread]
+        if activeSearch == nil, !onlyRead {
             let leaving = Set(threads.filter { keys.contains($0.key) && !mailbox.contains($0.labelIds) }.map(\.key))
             if !leaving.isEmpty {
                 removedOpen = detail.map { leaving.contains($0.key) } ?? false
@@ -1319,16 +1401,17 @@ final class AppModel {
         cacheOptimistic(changedRows)
         // Like Gmail: when the open conversation leaves the list, open the next one.
         if removedOpen, selection.isEmpty, let i = firstIndex {
-            if threads.isEmpty { detail = nil }
+            if threads.isEmpty { closeDetail() }
             else {
                 let k = threads[min(i, threads.count - 1)].key
                 selection = [k]
                 anchor = k
+                cursor = k
                 detail = nil
                 open(k)
             }
         } else if removedOpen {
-            detail = nil
+            closeDetail()
         }
 
         // Say it's done now; the list already shows it. If Gmail says no, the message is replaced.
@@ -1337,7 +1420,7 @@ final class AppModel {
             let what = count(n)
             show("\(verb) \(what).", undo: { [weak self] in
                 guard let self else { return }
-                Task { await self.undo(before: before) }
+                Task { await self.undo(change, before: before) }
             })
         }
 
@@ -1359,6 +1442,8 @@ final class AppModel {
             } catch { return (k, error) }
         }
         let failures = results.filter { $0.1 != nil }
+        change.finish(without: Set(failures.map(\.0)))
+        changes.removeAll { $0.ended.map { Date().timeIntervalSince($0) > 120 } ?? false }
         if let first = failures.first?.1 {
             // Put just the ones Gmail didn't take back where they were.
             revert(Set(failures.map(\.0)), rows: changedRows, before: before)
@@ -1405,8 +1490,14 @@ final class AppModel {
     }
 
     /// Put each conversation's labels back the way they were.
-    private func undo(before: [ThreadKey: Set<String>]) async {
+    private func undo(_ change: Change, before: [ThreadKey: Set<String>]) async {
         toast = nil
+        // Gmail may not have made the change yet; undoing nothing would leave it to go through afterwards.
+        while change.ended == nil { try? await Task.sleep(nanoseconds: 30_000_000) }
+        for k in change.keys where before[k] == nil {
+            do { try await services[k.accountId]?.modifyThread(id: k.threadId, add: change.remove, remove: change.add) }
+            catch { showError(error) }
+        }
         let ignore: Set<String> = [Gmail.draft, Gmail.sent]
         for (k, old) in before {
             guard let s = services[k.accountId] else { showError(GmailError.http(401, "")); continue }
@@ -1428,7 +1519,34 @@ final class AppModel {
         }
         await reload(silent: true)
         let touched = Set(before.values.flatMap { $0 }).union([Gmail.inbox, Gmail.unread, Gmail.trash, Gmail.spam, Gmail.starred])
-        for a in Set(before.keys.map(\.accountId)) { scheduleLabelRefresh(a, touched) }
+        for a in Set(change.keys.map(\.accountId)) { scheduleLabelRefresh(a, touched) }
+    }
+
+    /// Something done to mail, from the click until Gmail has it and a while after: a list asked for before
+    /// then doesn't know about it.
+    @MainActor private final class Change {
+        private(set) var keys: Set<ThreadKey>
+        let add: [String], remove: [String]
+        private(set) var ended: Date?
+        init(keys: Set<ThreadKey>, add: [String], remove: [String]) { self.keys = keys; self.add = add; self.remove = remove }
+        func finish(without failed: Set<ThreadKey>) { keys.subtract(failed); ended = Date() }
+    }
+    @ObservationIgnored private var changes: [Change] = []
+
+    /// A list from Gmail with what was done to its mail since it was asked for.
+    private func updated(_ rows: [ThreadSummary], since: Date) -> [ThreadSummary] {
+        let recent = changes.filter { $0.ended.map { $0 >= since } ?? true }
+        guard !recent.isEmpty else { return rows }
+        return rows.compactMap { row in
+            var row = row
+            var moved = false
+            for c in recent where c.keys.contains(row.key) {
+                row.labelIds.formUnion(c.add)
+                row.labelIds.subtract(c.remove)
+                if c.add + c.remove != [Gmail.unread] { moved = true }
+            }
+            return moved && activeSearch == nil && !mailbox.contains(row.labelIds) ? nil : row
+        }
     }
 
     func undoLast() {
@@ -1457,6 +1575,19 @@ final class AppModel {
     /// One history request per account. Only labels the changes touched are recounted, and the list
     /// reloads only if this box's accounts changed (and then fetches only the changed threads).
     func checkForMail(manual: Bool = false) async {
+        if let t = checking {
+            await t.value
+            if !manual { return }
+        }
+        // A task of its own, so it finishes whatever happens to the one that asked.
+        let t = Task { await check(manual: manual) }
+        checking = t
+        await t.value
+        if checking == t { checking = nil }
+    }
+    @ObservationIgnored private var checking: Task<Void, Never>?
+
+    private func check(manual: Bool) async {
         var changed: Set<String> = []
         var fresh: [(String, String)] = []
         for a in accounts.map(\.id) {
@@ -1464,7 +1595,8 @@ final class AppModel {
             guard let since = historyIds[a] else { await baselineHistory(a); continue }
             do {
                 let d = try await s.history(since: since)
-                setHistory(a, d.historyId)
+                // Remembered once what changed is dealt with, or quitting in between would skip it.
+                defer { if services[a] != nil { setHistory(a, d.historyId) } }
                 offline = false
                 accountErrors[a] = nil
                 guard d.changed || manual else { continue }
@@ -1481,8 +1613,8 @@ final class AppModel {
         }
         let due = changed.union(accounts.map(\.id).filter(loader.wantsRetry))
         if !due.isEmpty, !offline { loadAhead(due) }
-        guard !changed.isEmpty else { return }
-        if manual || mailbox.accountId == nil || changed.contains(mailbox.accountId ?? "") {
+        guard !changed.isEmpty || behind else { return }
+        if manual || behind || mailbox.accountId == nil || changed.contains(mailbox.accountId ?? "") {
             await reload(silent: true)
         }
         if config.notifications.enabled, !fresh.isEmpty {
@@ -1552,6 +1684,7 @@ final class AppModel {
         if mailbox != .unifiedInbox && mailbox != .system(.inbox, key.accountId) { select(.unifiedInbox) }
         selection = [key]
         anchor = key
+        cursor = key
         open(key)
     }
 

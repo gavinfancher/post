@@ -32,7 +32,7 @@ public struct MailAddress: Hashable, Codable, Sendable, Identifiable {
     public var formatted: String {
         let email = HeaderCoding.oneLine(self.email)
         guard let n = name.map(HeaderCoding.oneLine)?.nonEmpty else { return email }
-        if n.unicodeScalars.contains(where: { !$0.isASCII }) {
+        if n.utf8.count > HeaderCoding.longest || n.unicodeScalars.contains(where: { !$0.isASCII }) {
             return "\(HeaderCoding.encode(n)) <\(email)>"
         }
         return "\(Self.quoted(n)) <\(email)>"
@@ -68,30 +68,32 @@ public struct MailAddress: Hashable, Codable, Sendable, Identifiable {
         let chars: [Character]
         private(set) var isPlain: [Bool]
 
+        /// One pass each way: a header of nothing but brackets mustn't take minutes.
         init(_ s: String) {
             chars = Array(s)
             isPlain = Array(repeating: true, count: chars.count)
-            var i = 0
+            var close = [Int](repeating: -1, count: chars.count) // where the bracket or quote opened here closes
+            var opens: [Int] = [], lastQuote = -1, i = 0
             while i < chars.count {
-                if chars[i] == "\"" || chars[i] == "(", let end = close(from: i) {
-                    for k in i...end { isPlain[k] = false }
-                    i = end
+                switch chars[i] {
+                case "\\": i += 1 // the next character is just itself
+                case "(": opens.append(i)
+                case ")": if let o = opens.popLast() { close[o] = i }
+                case "\"":
+                    if lastQuote >= 0 { close[lastQuote] = i }
+                    lastQuote = i
+                default: break
                 }
                 i += 1
             }
-        }
-
-        private func close(from start: Int) -> Int? {
-            let quote = chars[start] == "\""
-            var depth = 0, i = start
+            i = 0
             while i < chars.count {
-                if chars[i] == "\\" { i += 2; continue }
-                if quote { if i > start, chars[i] == "\"" { return i } }
-                else if chars[i] == "(" { depth += 1 }
-                else if chars[i] == ")" { depth -= 1; if depth == 0 { return i } }
+                if close[i] > i {
+                    for k in i...close[i] { isPlain[k] = false }
+                    i = close[i]
+                }
                 i += 1
             }
-            return nil
         }
 
         func last(_ c: Character, before end: Int) -> Int? { chars[..<end].indices.last { isPlain[$0] && chars[$0] == c } }
@@ -140,10 +142,18 @@ public struct MailAddress: Hashable, Codable, Sendable, Identifiable {
         var parts: [String] = []
         var cur = ""
         var angle = 0
+        // `Team: a@x.com, b@x.com;` is a group: where its name ends, once a `;` shows it was one.
+        var group: (part: Int, length: Int)?
         for (i, ch) in scan.chars.enumerated() {
             if scan.isPlain[i] {
                 if ch == "<" { angle += 1 }
                 if ch == ">" { angle = max(0, angle - 1) }
+                if ch == ":", angle == 0, group == nil { group = (parts.count, cur.count + 1) }
+                if ch == ";", angle == 0, let g = group {
+                    if g.part == parts.count { cur = String(cur.dropFirst(g.length)) }
+                    else { parts[g.part] = String(parts[g.part].dropFirst(g.length)) }
+                    group = nil
+                }
                 if ch == "," || ch == ";", angle == 0 { parts.append(cur); cur = ""; continue }
             }
             cur.append(ch)
