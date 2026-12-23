@@ -78,7 +78,7 @@ final class AppModel {
     /// The rule the Rules settings should open, when one was just made from a message.
     var editRule: Int?
     /// Settings is open, as a panel over the mail in the main window.
-    var settingsOpen = false
+    @ObservationIgnored var openSettingsWindow: () -> Void = {}
     var oauthConfig: OAuthClientConfig?
     var signingIn = false
     /// Conversations being dragged from the list (to drop on a folder).
@@ -117,9 +117,6 @@ final class AppModel {
     private var detailTask: Task<Void, Never>?
     var allowedRemote: Set<String> = []
     var showQuotes: Set<String> = []
-    /// Emails switched between dark and as-sent with their own toggle (message id → how to show it),
-    /// overriding `reading.darkMail` for that email while post is open.
-    var darkOverride: [String: Config.DarkMail] = [:]
     /// Embedded (cid:) images per message id, already turned into data: URIs.
     @ObservationIgnored var inlineMaps: [String: [String: String]] = [:]
     /// Unread mail outside Spam and Trash, per account (see `badgeCount`).
@@ -1562,7 +1559,6 @@ final class AppModel {
         let c = ComposeModel(app: self, accountId: m.accountId)
         c.to = r.to.map(\.readable).joined(separator: ", ")
         c.cc = r.cc.map(\.readable).joined(separator: ", ")
-        c.showCcBcc = !c.cc.isEmpty
         c.subject = r.subject
         c.body = r.body
         c.inReplyTo = r.inReplyTo
@@ -1598,7 +1594,6 @@ final class AppModel {
             c.to = m.to.map(\.readable).joined(separator: ", ")
             c.cc = m.cc.map(\.readable).joined(separator: ", ")
             c.bcc = m.bcc.map(\.readable).joined(separator: ", ")
-            c.showCcBcc = !c.cc.isEmpty || !c.bcc.isEmpty
             c.subject = m.subject
             c.body = m.plainBody
             c.references = m.references
@@ -1863,25 +1858,24 @@ extension AppModel {
         return total
     }
 
-    /// A new rule from a message: its sender, with nothing done yet (you pick in the editor).
+    /// A new rule from a message: its sender, with the usual action (you change it in the editor).
     func ruleDraft(from key: ThreadKey) -> Config.Rule {
         let from = threadIndex[key].map { threads[$0] }?.senders.first?.email
             ?? detail?.messages.last?.from.email ?? ""
         let domain = from.split(separator: "@").last.map(String.init) ?? from
         // Off until you've looked at it: with a sender filled in it's already a working rule.
         return Config.Rule(name: domain.isEmpty ? "New rule" : domain, account: multipleAccounts ? key.accountId : nil,
-                           enabled: false, when: .init(from: domain), then: .init())
+                           enabled: false, when: .init(from: domain), then: Config.Rule.startingAction)
     }
 }
 
 extension AppModel {
-    /// Opens Settings, a panel over the mail in the main window, at `tab` (or where it was last).
+    /// Opens the Settings window, or brings it forward, at `tab` (or where it was last).
     func openSettings(tab: String? = nil) {
         if let tab { UserDefaults.standard.set(tab, forKey: "settingsTab") }
         FloatingMenu.shared.close()
-        settingsOpen = true
         NSApp.activate(ignoringOtherApps: true)
-        NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true }?.makeKeyAndOrderFront(nil)
+        openSettingsWindow()
     }
 
     /// Starts a rule from a message and opens it in Settings › Rules.

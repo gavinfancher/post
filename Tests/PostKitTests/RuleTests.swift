@@ -21,6 +21,15 @@ import Testing
         #expect(RuleSync.filter(for: Config.Rule(then: .init(star: true)), folders: [:]) == nil) // which mail?
     }
 
+    @Test func describesItselfInParts() {
+        let r = Config.Rule(when: .init(from: "doordash.com", subject: "Your order"), then: .init(folder: "Food", markRead: true))
+        #expect(r.conditions == ["from doordash.com", "subject “Your order”"])
+        #expect(r.actions == ["move to Food", "mark read"]) // where it goes comes first
+        #expect(r.summary == "from doordash.com, subject “Your order” → move to Food, mark read")
+        #expect(Config.Rule().conditions.isEmpty)
+        #expect(Config.Rule().summary == "(which mail?) → Archive")
+    }
+
     @Test func fileFormatIsJustWhatYouSet() throws {
         let data = try JSONEncoder().encode(doordash)
         let json = String(decoding: data, as: UTF8.self)
@@ -143,6 +152,23 @@ import Testing
         #expect(render(newsletter, .always).html.contains("invert("))
         #expect(render(newsletter, .always).isDark)
         #expect(!render(text, .off).isDark)
+    }
+
+    @Test func showsDarkAgreesWithWhatIsDrawn() {
+        for mode in Config.DarkMail.allCases {
+            for html in [text, newsletter] {
+                let r = EmailDocument.render(html: html, text: nil, options: .init(sanitize: SanitizeOptions(), dark: mode))
+                #expect(r.isDesigned == (html == newsletter))
+                #expect(r.isDark == mode.showsDark(designed: r.isDesigned))
+            }
+        }
+    }
+
+    @Test func sendersAreReadByAddressInAnyCase() throws {
+        let c = try ConfigFile.parse(Data(#"{"reading": {"darkMailSenders": {"News@Example.com": "always", "a@b.c": "off"}}}"#.utf8))
+        #expect(c.reading.darkMailSenders == ["news@example.com": .always, "a@b.c": .off])
+        #expect(try ConfigFile.parse(ConfigFile.encode(c)) == c)
+        #expect(throws: ConfigError.self) { try ConfigFile.parse(Data(#"{"reading": {"darkMailSenders": {"a@b.c": "maybe"}}}"#.utf8)) }
     }
 }
 

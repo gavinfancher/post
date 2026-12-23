@@ -53,6 +53,9 @@ public struct Config: Codable, Equatable, Sendable {
         /// How HTML mail is shown. auto: mostly-text mail in post's dark colors, designed mail (its own
         /// backgrounds) as sent. always: designed mail inverted too. off: all mail as sent.
         public var darkMail: DarkMail = .auto
+        /// Senders shown their own way instead, by address: `{"news@example.com": "always"}`. The sun and
+        /// moon button on an email sets it.
+        public var darkMailSenders: [String: DarkMail] = [:]
         /// The buttons that show on an email in the list when the pointer is over it, left to right.
         public var hoverActions: [HoverAction] = [.read, .archive, .trash]
     }
@@ -113,7 +116,11 @@ public struct Config: Codable, Equatable, Sendable {
 
     /// A sidebar box: inbox, unread, starred, important, sent, drafts, archive (all mail less the inbox), all, spam, trash.
     public enum Box: String, Codable, CaseIterable, Sendable { case inbox, unread, starred, important, sent, drafts, archive, all, spam, trash }
-    public enum DarkMail: String, Codable, CaseIterable, Sendable { case auto, always, off }
+    public enum DarkMail: String, Codable, CaseIterable, Sendable {
+        case auto, always, off
+        /// Whether an email is drawn dark. `designed`: it has backgrounds of its own, like a newsletter.
+        public func showsDark(designed: Bool) -> Bool { self == .always || (self == .auto && !designed) }
+    }
     public enum Section: String, Codable, CaseIterable, Sendable { case favorites, allAccounts, accounts }
     public enum Counts: String, Codable, CaseIterable, Sendable { case unread, none }
     public enum Density: String, Codable, CaseIterable, Sendable { case compact, comfortable, spacious }
@@ -239,6 +246,7 @@ public struct Config: Codable, Equatable, Sendable {
         c.cache.prefetch = min(50, max(0, c.cache.prefetch))
         var acts = Set<HoverAction>()
         c.reading.hoverActions = Array(c.reading.hoverActions.filter { acts.insert($0).inserted }.prefix(5))
+        c.reading.darkMailSenders = Dictionary(c.reading.darkMailSenders.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { a, _ in a })
         if Accent.color(c.appearance.accent) == nil { c.appearance.accent = "coral" }
         if c.appearance.iconColor != "app", Accent.color(c.appearance.iconColor) == nil { c.appearance.iconColor = "app" }
         var seen = Set<String>()

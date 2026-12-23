@@ -20,6 +20,7 @@ struct RootView: View {
             }
         }
         .environment(window)
+        .plainScrollEdges()
         .background(WindowConfigurator(state: window))
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 900, minHeight: 560)
@@ -27,7 +28,8 @@ struct RootView: View {
         .preferredColorScheme(ThemeState.shared.scheme)
         .tint(Theme.accent)
         .task {
-            model.openComposeWindow = { id in openWindow(id: "compose", value: id) }
+            model.openComposeWindow = { id in openWindow(id: "compose-large", value: id) }
+            model.openSettingsWindow = { openWindow(id: "settings") }
             await model.start()
         }
         .sheet(item: $model.linkPrompt) { p in LinkPromptView(prompt: p) }
@@ -40,60 +42,90 @@ struct RootView: View {
     }
 
     private var mail: some View {
-        NavigationSplitView {
+        Columns {
             VStack(spacing: 0) {
                 ChromeStrip(background: Theme.side, reserveLights: true) {
-                    Brand()
-                    Spacer(minLength: 0)
-                    IconButton(symbol: "square.and.pencil", help: "New message (⌘N)") { model.compose() }
+                    // Centered between the window buttons and the column's edge.
+                    Brand().frame(maxWidth: .infinity)
                 }
                 SidebarView()
             }
             .background(Theme.side)
-            .ignoresSafeArea(.container, edges: .top)
-            .navigationSplitViewColumnWidth(min: 210, ideal: 232, max: 320)
-            .toolbar(removing: .sidebarToggle)
-        } content: {
+        } list: {
             VStack(spacing: 0) {
                 ChromeStrip(background: Theme.list) { SearchField() }
                 ThreadListView()
             }
-            .ignoresSafeArea(.container, edges: .top)
-            .navigationSplitViewColumnWidth(min: 320, ideal: 410, max: 600)
         } detail: {
             VStack(spacing: 0) {
-                ChromeStrip(background: Theme.bg) { DetailActions() }
+                ChromeStrip(background: Theme.bg) {
+                    IconButton(symbol: "square.and.pencil", help: "New message (⌘N)") { model.compose() }
+                    Rectangle().fill(Theme.border).frame(width: 1, height: 18)
+                    DetailActions()
+                }
                 ThreadDetailView()
             }
-            .ignoresSafeArea(.container, edges: .top)
         }
-        .overlay { SettingsOverlay() }
         .overlay(alignment: .bottom) { ToastView() }
     }
 }
 
-/// Settings, over the mail in the same window: the mail dims behind it, and a click there, Esc or ✕ closes it.
-struct SettingsOverlay: View {
-    @Environment(AppModel.self) private var model
+/// The main window's three columns, with lines between them you drag to resize; the widths are kept.
+/// Not a NavigationSplitView: from macOS 26 that floats its sidebar on glass, over the list.
+struct Columns<Sidebar: View, List: View, Detail: View>: View {
+    @ViewBuilder var sidebar: () -> Sidebar
+    @ViewBuilder var list: () -> List
+    @ViewBuilder var detail: () -> Detail
+    @AppStorage("sidebarWidth") private var sidebarWidth = 232.0
+    @AppStorage("listWidth") private var listWidth = 410.0
+
+    private let sidebarRange = 210.0...320.0
+    private let listRange = 320.0...600.0
+    private let detailMin = 460.0
 
     var body: some View {
-        ZStack {
-            if model.settingsOpen {
-                Color.black.opacity(0.62)
-                    .contentShape(Rectangle())
-                    .onTapGesture { model.settingsOpen = false }
-                    .transition(.opacity)
-                SettingsView()
-                    .frame(maxWidth: 1180, maxHeight: 860)
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
-                    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.borderStrong, lineWidth: 1))
-                    .shadow(color: .black.opacity(0.5), radius: 30, y: 10)
-                    .padding(.horizontal, 36).padding(.top, 44).padding(.bottom, 28)
-                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+        GeometryReader { g in
+            let side = sidebarWidth.clamped(to: sidebarRange)
+            // In a narrow window the list gives way first, so the reading pane stays usable.
+            let room = max(listRange.lowerBound, min(listRange.upperBound, g.size.width - side - detailMin - 2))
+            let mid = listWidth.clamped(to: listRange.lowerBound...room)
+            HStack(spacing: 0) {
+                sidebar().frame(width: side)
+                ColumnDivider(width: $sidebarWidth, shown: side, range: sidebarRange)
+                list().frame(width: mid)
+                ColumnDivider(width: $listWidth, shown: mid, range: listRange.lowerBound...room)
+                detail().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .animation(.easeOut(duration: 0.16), value: model.settingsOpen)
     }
+}
+
+private struct ColumnDivider: View {
+    @Binding var width: Double
+    /// The width on screen now, which a narrow window can make smaller than the saved one.
+    let shown: Double
+    let range: ClosedRange<Double>
+    @State private var start: Double?
+
+    var body: some View {
+        Rectangle().fill(Theme.border).frame(width: 1)
+            .overlay {
+                Color.clear.frame(width: 9).contentShape(Rectangle())
+                    .pointerStyle(.columnResize)
+                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                        .onChanged { v in
+                            let from = start ?? shown
+                            start = from
+                            width = (from + v.translation.width).clamped(to: range)
+                        }
+                        .onEnded { _ in start = nil })
+            }
+            .zIndex(1) // its grab area reaches over the columns on both sides
+    }
+}
+
+private extension Double {
+    func clamped(to r: ClosedRange<Double>) -> Double { Swift.min(Swift.max(self, r.lowerBound), r.upperBound) }
 }
 
 /// The search box at the top of the list. ⌥⌘F or / puts the cursor in it; esc clears the search.

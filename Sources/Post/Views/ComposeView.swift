@@ -84,26 +84,14 @@ struct ComposeView: View {
         VStack(spacing: 0) {
             if model.multipleAccounts {
                 fieldRow("From") {
-                    Picker("", selection: $c.accountId) {
-                        ForEach(model.accounts) { a in Text(a.email).tag(a.id) }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .fixedSize()
+                    Dropdown(selection: c.accountId,
+                             sections: [.init(items: model.accounts.map { (value: $0.id, label: $0.email) })]) { c.accountId = $0 }
                     Spacer()
                 }
             }
-            fieldRow("To") {
-                AddressField(text: $c.to, focus: $focus, field: .to)
-                if !c.showCcBcc {
-                    Button("Cc Bcc") { c.showCcBcc = true; focus = .cc }
-                        .buttonStyle(.plain).font(.system(size: 11.5)).foregroundStyle(Theme.faint)
-                }
-            }
-            if c.showCcBcc {
-                fieldRow("Cc") { AddressField(text: $c.cc, focus: $focus, field: .cc) }
-                fieldRow("Bcc") { AddressField(text: $c.bcc, focus: $focus, field: .bcc) }
-            }
+            fieldRow("To") { AddressField(text: $c.to, focus: $focus, field: .to) }
+            fieldRow("Cc") { AddressField(text: $c.cc, focus: $focus, field: .cc) }
+            fieldRow("Bcc") { AddressField(text: $c.bcc, focus: $focus, field: .bcc) }
             fieldRow("Subject") {
                 TextField("", text: $c.subject)
                     .textFieldStyle(.plain)

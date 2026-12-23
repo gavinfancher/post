@@ -79,6 +79,11 @@ extension Config {
 
         /// A one-line summary: "from doordash.com → Archive, mark read".
         public var summary: String {
+            (conditions.isEmpty ? "(which mail?)" : conditions.joined(separator: ", ")) + " → " + actions.joined(separator: ", ")
+        }
+
+        /// Which mail, a phrase per condition: "from doordash.com", "subject “Your order”".
+        public var conditions: [String] {
             var w: [String] = []
             func quoted(_ s: String) -> String { s.contains("\"") ? s : "“\(s)”" }
             if let s = when.from.nonEmpty { w.append("from \(s)") }
@@ -87,6 +92,11 @@ extension Config {
             if let s = when.words.nonEmpty { w.append("has \(quoted(s))") }
             if let s = when.without.nonEmpty { w.append("without \(quoted(s))") }
             if when.hasAttachment { w.append("with attachment") }
+            return w
+        }
+
+        /// What happens to it: where it goes first, then the rest: "Archive", "mark read".
+        public var actions: [String] {
             var t: [String] = []
             if then.keepInInbox {
                 t.append(then.folder.nonEmpty.map { "label \($0)" } ?? "keep in inbox")
@@ -100,7 +110,7 @@ extension Config {
             if then.neverSpam { t.append("never spam") }
             if then.trash { t.append("delete") }
             if let f = then.forward.nonEmpty { t.append("forward to \(f)") }
-            return (w.isEmpty ? "(which mail?)" : w.joined(separator: ", ")) + " → " + t.joined(separator: ", ")
+            return t
         }
 
         // Only what's set is written, so a rule in the file reads like the sentence it is.

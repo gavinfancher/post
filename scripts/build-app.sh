@@ -2,11 +2,15 @@
 # Builds post.app in ./build: a release binary, the Info.plist and the icon, signed ad hoc.
 set -eu
 cd "$(dirname "$0")/.."
-swift build -c release --arch arm64
+flags=$(./scripts/sdk-flags.sh)
+swift build -c release --arch arm64 $flags
 app=build/post.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$(swift build -c release --arch arm64 --show-bin-path)/Post" "$app/Contents/MacOS/Post"
+cp "$(swift build -c release --arch arm64 $flags --show-bin-path)/Post" "$app/Contents/MacOS/Post"
+# Built against an SDK older than 26 (or stamped as if it were), post gets the old window look.
+sdk=$(vtool -show-build "$app/Contents/MacOS/Post" | awk '$1 == "sdk" {print $2}')
+if [ "${sdk%%.*}" -lt 26 ]; then echo "error: built for the macOS $sdk SDK; post needs 26 or later" >&2; exit 1; fi
 cp Resources/Info.plist "$app/Contents/Info.plist"
 if [ ! -f build/AppIcon.icns ]; then
   swift scripts/make-icon.swift build/AppIcon.iconset

@@ -17,7 +17,6 @@ final class ComposeModel: Identifiable {
     var bcc = ""
     var subject = ""
     var body = ""
-    var showCcBcc = false
     var attachments: [OutgoingAttachment] = []
     var loadingAttachments = 0
     var threadId: String?

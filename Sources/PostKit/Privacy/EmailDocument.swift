@@ -38,6 +38,8 @@ public enum EmailDocument {
         public var hasQuotedText: Bool
         /// Shown dark: mostly-text HTML in post's colors, or designed mail inverted.
         public var isDark: Bool = false
+        /// The sender gave it backgrounds of its own: a newsletter or a receipt.
+        public var isDesigned: Bool = false
     }
 
     public static func render(html: String?, text: String?, options: Options) -> Rendered {
@@ -68,7 +70,7 @@ public enum EmailDocument {
         <style>\(baseHTMLCSS)\(theme)\(options.hideQuotes ? hideQuotesCSS : "")</style>
         </head><body><div class="post-mail">\(info.html)</div></body></html>
         """
-        return Rendered(html: page, info: info, isPlain: false, hasQuotedText: hasQuotes, isDark: native || inverted)
+        return Rendered(html: page, info: info, isPlain: false, hasQuotedText: hasQuotes, isDark: native || inverted, isDesigned: designed)
     }
 
     private static let designMarks = NSRegularExpression(

@@ -227,31 +227,47 @@ struct MessageCard: View {
 
     /// From, To, Cc, Date, Subject, one labeled line each, like a classic mail client.
     private var classicHeader: some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    label("From")
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(m.from.name.map { "\($0) <\(m.from.email)>" } ?? m.from.email)
-                            .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text).textSelection(.enabled)
-                        authBadge
-                    }
-                }
-                if !m.replyTo.isEmpty { classicRow("Reply-To", m.replyTo.map(\.readable).joined(separator: ", ")) }
-                classicRow("To", m.to.isEmpty ? "(no recipients)" : m.to.map(\.readable).joined(separator: ", "))
-                if !m.cc.isEmpty { classicRow("Cc", m.cc.map(\.readable).joined(separator: ", ")) }
-                if !m.bcc.isEmpty { classicRow("Bcc", m.bcc.map(\.readable).joined(separator: ", ")) }
-                classicRow("Date", Format.long(m.date))
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    label("Subject")
-                    Text(m.subject.isEmpty ? "(no subject)" : m.subject)
-                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if let f = folderNames { classicRow("Folder", f) }
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 12) {
+                // Side by side only while the lines keep a readable width.
+                classicRows.frame(minWidth: 300, idealWidth: 300, maxWidth: .infinity, alignment: .leading)
+                actions.fixedSize()
             }
-            Spacer(minLength: 8)
-            actions
+            VStack(alignment: .leading, spacing: 8) {
+                actions.fixedSize().frame(maxWidth: .infinity, alignment: .trailing)
+                classicRows
+            }
+        }
+    }
+
+    private var classicRows: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                label("From")
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(m.from.name.map { "\($0) <\(m.from.email)>" } ?? m.from.email)
+                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text).textSelection(.enabled)
+                    authBadge
+                    CopyAddressButton(addresses: [m.from])
+                }
+            }
+            if !m.replyTo.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    classicRow("Reply-To", m.replyTo.map(\.readable).joined(separator: ", "))
+                    CopyAddressButton(addresses: m.replyTo)
+                }
+            }
+            classicRow("To", m.to.isEmpty ? "(no recipients)" : m.to.map(\.readable).joined(separator: ", "))
+            if !m.cc.isEmpty { classicRow("Cc", m.cc.map(\.readable).joined(separator: ", ")) }
+            if !m.bcc.isEmpty { classicRow("Bcc", m.bcc.map(\.readable).joined(separator: ", ")) }
+            classicRow("Date", Format.long(m.date))
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                label("Subject")
+                Text(m.subject.isEmpty ? "(no subject)" : m.subject)
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let f = folderNames { classicRow("Folder", f) }
         }
     }
 
@@ -280,12 +296,7 @@ struct MessageCard: View {
 
     private var actions: some View {
         HStack(spacing: 0) {
-            if let r = rendered, !r.isPlain {
-                let dark = r.isDark || darkMode == .always
-                IconButton(symbol: dark ? "sun.max" : "moon", help: dark ? "Show as sent" : "Show dark", active: model.darkOverride[m.id] != nil) {
-                    model.darkOverride[m.id] = dark ? .off : .always
-                }
-            }
+            darkButton
             IconButton(symbol: "arrowshape.turn.up.left", help: "Reply (r)") { model.reply(.reply, to: m) }
             IconButton(symbol: "arrowshape.turn.up.left.2", help: "Reply all (a)") { model.reply(.replyAll, to: m) }
             IconButton(symbol: "arrowshape.turn.up.right", help: "Forward (f)") { model.reply(.forward, to: m) }
@@ -300,6 +311,19 @@ struct MessageCard: View {
         }
     }
 
+    /// Dark or as sent, for everything from this sender.
+    @ViewBuilder
+    private var darkButton: some View {
+        if let r = rendered, !r.isPlain {
+            let sender = m.from.email
+            let dark = model.prefs.darkMail(for: sender).showsDark(designed: r.isDesigned)
+            IconButton(symbol: dark ? "sun.max" : "moon", help: dark ? "Show mail from \(sender) as sent" : "Show mail from \(sender) dark",
+                       active: model.prefs.hasOwnDarkMail(sender)) {
+                model.prefs.flipDarkMail(for: sender, designed: r.isDesigned)
+            }
+        }
+    }
+
     private var modernHeader: some View {
         HStack(alignment: .top, spacing: 11) {
             Avatar(address: m.from.email, name: m.from.displayName, size: 34)
@@ -310,6 +334,7 @@ struct MessageCard: View {
                         Text(m.from.email).font(.system(size: 12)).foregroundStyle(Theme.muted).textSelection(.enabled)
                     }
                     authBadge
+                    CopyAddressButton(addresses: [m.from])
                 }
                 Button { showDetails.toggle() } label: {
                     HStack(spacing: 4) {
@@ -325,12 +350,7 @@ struct MessageCard: View {
             VStack(alignment: .trailing, spacing: 6) {
                 Text(Format.short(m.date)).font(Theme.mono(10.5)).foregroundStyle(Theme.faint).help(Format.long(m.date))
                 HStack(spacing: 0) {
-                    if let r = rendered, !r.isPlain {
-                        let dark = r.isDark || darkMode == .always
-                        IconButton(symbol: dark ? "sun.max" : "moon", help: dark ? "Show as sent" : "Show dark", active: model.darkOverride[m.id] != nil) {
-                            model.darkOverride[m.id] = dark ? .off : .always
-                        }
-                    }
+                    darkButton
                     IconButton(symbol: "arrowshape.turn.up.left", help: "Reply (r)") { model.reply(.reply, to: m) }
                     IconButton(symbol: "arrowshape.turn.up.left.2", help: "Reply all (a)") { model.reply(.replyAll, to: m) }
                     IconButton(symbol: "arrowshape.turn.up.right", help: "Forward (f)") { model.reply(.forward, to: m) }
@@ -465,13 +485,10 @@ struct MessageCard: View {
     /// Mail with no HTML part is shown as native text: no web view, no web content process.
     private var isPlainText: Bool { (m.html ?? "").isEmpty && !(m.text ?? "").isEmpty }
 
-    /// This email's own dark setting if it was toggled, else the one from Settings.
-    private var darkMode: Config.DarkMail { model.darkOverride[m.id] ?? model.prefs.darkMail }
-
     private var renderKey: String { Self.renderKey(m, model: model, inline: inline) }
 
     static func renderKey(_ m: MailMessage, model: AppModel, inline: [String: String]) -> String {
-        let dark = model.darkOverride[m.id] ?? model.prefs.darkMail
+        let dark = model.prefs.darkMail(for: m.from.email)
         return "\(m.id)|\(model.remoteAllowed(m))|\(model.prefs.blockTrackers)|\(model.prefs.cleanLinks)|\(dark.rawValue)|\(model.showQuotes.contains(m.id) || !model.prefs.hideQuotedText)|\(inline.count)|\(ThemeState.shared.mailColors.key)"
     }
 
@@ -479,7 +496,7 @@ struct MessageCard: View {
         EmailDocument.Options(
             sanitize: SanitizeOptions(allowRemote: model.remoteAllowed(m), blockTrackers: model.prefs.blockTrackers,
                                       cleanLinks: model.prefs.cleanLinks, inlineImages: inline),
-            dark: model.darkOverride[m.id] ?? model.prefs.darkMail,
+            dark: model.prefs.darkMail(for: m.from.email),
             hideQuotes: model.prefs.hideQuotedText && !model.showQuotes.contains(m.id),
             colors: ThemeState.shared.mailColors
         )
@@ -714,4 +731,34 @@ enum RenderCache {
         heights[k] = h
     }
     static func clear() { htmlCache.removeAllObjects(); plainCache.removeAllObjects(); heights.removeAll() }
+}
+
+/// Copies just the address (no name, brackets or `mailto:`), and shows a checkmark for a moment.
+private struct CopyAddressButton: View {
+    let addresses: [MailAddress]
+    @State private var copies = 0
+    @State private var copied = false
+
+    var body: some View {
+        let text = addresses.map(\.email).joined(separator: ", ")
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            copied = true
+            copies += 1
+        } label: {
+            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                .font(.system(size: 11)).foregroundStyle(copied ? Theme.ok : Theme.faint)
+                .frame(width: 18, height: 16)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(copied ? "Copied" : "Copy \(text)")
+        .accessibilityLabel(copied ? "Copied" : "Copy \(text)")
+        .task(id: copies) {
+            guard copied else { return }
+            do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+            copied = false
+        }
+    }
 }

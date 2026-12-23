@@ -8,8 +8,9 @@ struct RulesSettings: View {
     @Environment(AppModel.self) private var model
     @State private var editing: Int?
     @State private var search = ""
-    /// Shown under a heading per account instead of in the order Gmail runs them.
-    @AppStorage("rulesByAccount") private var byAccount = false
+    /// Shown under a heading per account instead of as one list in the order they're kept.
+    @AppStorage("rulesByAccount") private var byAccount = true
+    private var grouped: Bool { byAccount && model.accounts.count > 1 && !rules.isEmpty }
     private var rules: [Config.Rule] { model.prefs.config.rules }
 
     var body: some View {
@@ -31,82 +32,90 @@ struct RulesSettings: View {
 
     private var list: some View {
         Page(intro: "Rules sort new mail as it arrives: into a folder, into Archive, or just marked and left in your inbox. Gmail runs them top to bottom, on Google's servers, so they work even with post closed. They're kept in config.json, so your other Macs get the same ones.") {
-            ForEach(model.accounts) { a in status(a) }
+            if !grouped { ForEach(model.accounts) { a in status(a) } }
 
             HStack(spacing: 10) {
                 FilterField(prompt: "Search rules by name or what they do", text: $search)
                 if model.accounts.count > 1 {
-                    Segmented(options: [(false, "In order"), (true, "By account")], selection: $byAccount)
-                        .help("In order: top to bottom, the way Gmail runs them (drag to reorder). By account: under each account.")
+                    Segmented(options: [(true, "By account"), (false, "In order")], selection: $byAccount)
+                        .help("By account: under each account. In order: one list, top to bottom. Drag to reorder in either.")
                 }
                 Button { newRule() } label: { Label("Add rule", systemImage: "plus").frame(height: 21) }
                     .buttonStyle(QuietButtonStyle(prominent: true))
             }
 
             let shown = rules.indices.filter(matches)
-            if byAccount && model.accounts.count > 1 && !shown.isEmpty {
+            if rules.isEmpty {
+                VStack(spacing: 6) {
+                    Text("No rules yet").font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.ink)
+                    Text("Click Add rule, or right-click an email and choose Make a rule….")
+                        .font(.system(size: 12)).foregroundStyle(Theme.faint)
+                }
+                .frame(maxWidth: .infinity).padding(.vertical, 28)
+                .modifier(RuleCard())
+            } else if shown.isEmpty {
+                Text("No rule matches “\(search)”.").font(.system(size: 12.5)).foregroundStyle(Theme.faint)
+                    .frame(maxWidth: .infinity).padding(.vertical, 22)
+                    .modifier(RuleCard())
+            } else if grouped {
                 ForEach(accountGroups(shown), id: \.key) { g in
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 8) {
-                            if let a = model.account(g.key) { Circle().fill(Color(hex: a.color.hex)).frame(width: 8, height: 8) }
-                            Text(g.key.isEmpty ? "Every account" : g.key).font(Theme.mono(12, .medium)).foregroundStyle(Theme.ink)
-                            Text("\(g.rules.count)").font(Theme.mono(11)).foregroundStyle(Theme.faint)
+                        if let a = model.account(g.key) {
+                            status(a)
+                        } else {
+                            Text(g.key.isEmpty ? "Every account" : g.key).font(Theme.mono(11)).foregroundStyle(Theme.muted)
                         }
-                        VStack(spacing: 0) {
-                            ForEach(Array(g.rules.enumerated()), id: \.element) { n, i in
-                                HStack(spacing: 8) { Color.clear.frame(width: 6); ruleRow(i, showAccount: false, arrows: false) }
-                                    .padding(.trailing, 12).frame(height: 56)
-                                    .overlay(alignment: .top) { if n > 0 { Rectangle().fill(Theme.border).frame(height: 1) } }
-                            }
+                        if g.rules.isEmpty {
+                            Text("No rules for this account.").font(.system(size: 12)).foregroundStyle(Theme.faint)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).frame(height: 40)
+                                .modifier(RuleCard())
+                        } else {
+                            ruleList(g.rules, showAccount: false)
                         }
-                        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.panel))
-                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.border, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
                     }
                 }
             } else {
-            VStack(spacing: 0) {
-                if rules.isEmpty {
-                    VStack(spacing: 6) {
-                        Text("No rules yet").font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.ink)
-                        Text("Click Add rule, or right-click an email and choose Make a rule….")
-                            .font(.system(size: 12)).foregroundStyle(Theme.faint)
-                    }
-                    .frame(maxWidth: .infinity).padding(.vertical, 28)
-                } else if shown.isEmpty {
-                    Text("No rule matches “\(search)”.").font(.system(size: 12.5)).foregroundStyle(Theme.faint)
-                        .frame(maxWidth: .infinity).padding(.vertical, 22)
-                } else if !search.isEmpty {
-                    // Filtered: no dragging, since the rows in between aren't there to drop among.
-                    ForEach(Array(shown.enumerated()), id: \.element) { n, i in
-                        HStack(spacing: 8) { Color.clear.frame(width: 18); ruleRow(i) }
-                            .padding(.leading, 4).padding(.trailing, 12).frame(height: 56)
-                            .overlay(alignment: .top) { if n > 0 { Rectangle().fill(Theme.border).frame(height: 1) } }
-                    }
-                } else {
-                    OrderEditor(ids: rules.indices.map(String.init), rowHeight: 56, move: { ids in
-                        let old = rules
-                        model.prefs.update { $0.rules = ids.compactMap(Int.init).filter(old.indices.contains).map { old[$0] } }
-                    }) { id in
-                        ruleRow(Int(id)!)
-                    }
-                }
-            }
-            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.panel))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.border, lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+                ruleList(shown, showAccount: model.accounts.count > 1)
             }
         }
     }
 
+    /// These rules in a card. Dragging one moves it among the others shown; rules elsewhere keep their places.
+    private func ruleList(_ list: [Int], showAccount: Bool) -> some View {
+        Group {
+            if search.isEmpty {
+                OrderEditor(ids: list.map(String.init), rowHeight: Self.rowHeight, move: { ids in
+                    let old = rules, order = ids.compactMap(Int.init)
+                    guard order.count == list.count, order.allSatisfy(old.indices.contains) else { return }
+                    model.prefs.update { c in for (slot, from) in zip(list, order) { c.rules[slot] = old[from] } }
+                }) { id in
+                    if let i = Int(id), rules.indices.contains(i) { ruleRow(i, among: list, showAccount: showAccount) }
+                }
+            } else {
+                // Filtered: no dragging, since the rows in between aren't there to drop among.
+                VStack(spacing: 0) {
+                    ForEach(Array(list.enumerated()), id: \.element) { n, i in
+                        ruleRow(i, among: [], showAccount: showAccount)
+                            .padding(.leading, 14).padding(.trailing, 12).frame(height: Self.rowHeight)
+                            .overlay(alignment: .top) { if n > 0 { Rectangle().fill(Theme.border).frame(height: 1) } }
+                    }
+                }
+            }
+        }
+        .modifier(RuleCard())
+    }
+
+    private static let rowHeight: CGFloat = 52
+
     /// Rules under each account, in the sidebar's account order; rules for every account ("") last.
+    /// An account with none is still listed, for its Gmail status, unless you're searching.
     private func accountGroups(_ shown: [Int]) -> [(key: String, rules: [Int])] {
         var keys = model.accounts.map(\.id)
         for i in shown { let k = rules[i].account?.lowercased() ?? ""; if !k.isEmpty && !keys.contains(k) { keys.append(k) } }
         keys.append("")
         return keys.compactMap { k in
             let r = shown.filter { (rules[$0].account?.lowercased() ?? "") == k }
-            return r.isEmpty ? nil : (k, r)
+            return r.isEmpty && (k.isEmpty || !search.isEmpty) ? nil : (k, r)
         }
     }
 
@@ -115,57 +124,79 @@ struct RulesSettings: View {
         return q.isEmpty || rules[i].displayName.lowercased().contains(q) || rules[i].summary.lowercased().contains(q)
     }
 
-    private func ruleRow(_ i: Int, showAccount: Bool = true, arrows: Bool = true) -> some View {
+    /// Name and which mail on the left, what happens to it in a column on the right, then the switch and "…".
+    /// `among`: the rules it can move up and down between.
+    private func ruleRow(_ i: Int, among: [Int], showAccount: Bool) -> some View {
         let r = rules[i]
         return HStack(spacing: 12) {
             Button { editing = i } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(r.displayName).font(.system(size: 13.5, weight: .medium)).foregroundStyle(Theme.text).lineLimit(1)
-                    Text(r.isComplete ? r.summary : "Not set up yet: say which mail it's for")
-                        .font(.system(size: 11.5)).foregroundStyle(r.isComplete ? Theme.faint : Theme.warn)
-                        .lineLimit(1).truncationMode(.tail)
+                HStack(spacing: 14) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 7) {
+                            // Whose mail, by color: the accounts are listed with theirs above.
+                            if showAccount, let a = r.account {
+                                Circle().fill(model.account(a).map { Color(hex: $0.color.hex) } ?? Theme.faint).frame(width: 7, height: 7)
+                                    .help(a).accessibilityLabel(a)
+                            }
+                            Text(r.displayName).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text)
+                        }
+                        Text(r.isComplete ? r.conditions.joined(separator: " · ") : "Not set up yet: say which mail it's for")
+                            .font(.system(size: 11.5)).foregroundStyle(r.isComplete ? Theme.faint : Theme.warn)
+                    }
+                    .lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    outcome(r).frame(width: 136, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .opacity(r.enabled ? 1 : 0.55)
-            .help("Edit this rule")
-            if showAccount, let a = r.account, model.accounts.count > 1 {
-                Text(a).font(Theme.mono(10.5)).foregroundStyle(Theme.faint).lineLimit(1).truncationMode(.middle).frame(maxWidth: 180, alignment: .trailing)
-            }
+            .help(r.isComplete ? r.summary : "Edit this rule")
             Toggle("", isOn: Binding(get: { r.enabled }, set: { v in model.prefs.update { $0.rules[i].enabled = v } }))
                 .labelsHidden().disabled(!r.isComplete)
                 .help(r.isComplete ? (r.enabled ? "On: in Gmail" : "Off: kept here, not in Gmail") : "Say which mail first")
-            HStack(spacing: 0) {
-                if arrows {
-                    IconButton(symbol: "arrow.up", help: "Move up") { move(i, by: -1) }.disabled(i == 0).opacity(i == 0 ? 0.3 : 1)
-                    IconButton(symbol: "arrow.down", help: "Move down") { move(i, by: 1) }
-                        .disabled(i == rules.count - 1).opacity(i == rules.count - 1 ? 0.3 : 1)
-                }
-                IconButton(symbol: "ellipsis", help: "More") { more(i) }
-            }
-            Rectangle().fill(Theme.border).frame(width: 1, height: 20)
-            IconButton(symbol: "chevron.right", help: "Edit") { editing = i }
+            IconButton(symbol: "ellipsis", help: "Edit, move, duplicate, run or delete") { more(i, among: among) }
         }
     }
 
-    private func move(_ i: Int, by d: Int) {
-        let j = i + d
-        guard rules.indices.contains(i), rules.indices.contains(j) else { return }
-        withAnimation(.easeOut(duration: 0.15)) { model.prefs.update { $0.rules.swapAt(i, j) } }
+    /// Where the mail goes, with anything else done to it underneath.
+    private func outcome(_ r: Config.Rule) -> some View {
+        let t = r.then
+        let symbol = t.trash ? "trash" : t.keepInInbox ? "tray" : t.folder.filled != nil ? "folder" : "archivebox"
+        let all = r.actions
+        let folder = t.keepInInbox ? nil : t.folder.filled // its icon says "move to"
+        let first = t.trash ? "Delete" : folder ?? all[0].prefix(1).uppercased() + all[0].dropFirst()
+        let rest = all.dropFirst().filter { !(t.trash && $0 == "delete") }.joined(separator: ", ")
+        return HStack(spacing: 8) {
+            Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(Theme.muted).frame(width: 16)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(first).font(.system(size: 12.5)).foregroundStyle(Theme.ink).truncationMode(.middle)
+                if !rest.isEmpty { Text(rest).font(.system(size: 11.5)).foregroundStyle(Theme.faint) }
+            }
+            .lineLimit(1)
+        }
     }
 
-    private enum More: Hashable { case edit, run, duplicate, delete }
+    private enum More: Hashable { case edit, up, down, run, duplicate, delete }
 
-    private func more(_ i: Int) {
+    private func more(_ i: Int, among: [Int]) {
+        let at = among.firstIndex(of: i)
+        let above = at.flatMap { $0 > 0 ? among[$0 - 1] : nil }
+        let below = at.flatMap { $0 + 1 < among.count ? among[$0 + 1] : nil }
+        var moves: [(value: More, label: String)] = []
+        if above != nil { moves.append((.up, "Move up")) }
+        if below != nil { moves.append((.down, "Move down")) }
         FloatingMenu.shared.choose([
             DropdownSection(items: [(More.edit, "Edit"), (.duplicate, "Duplicate"), (.run, "Run on mail I already have…")]),
+            DropdownSection(items: moves),
             DropdownSection(items: [(More.delete, "Delete rule…")]),
-        ]) { choice in
+        ].filter { !$0.items.isEmpty }) { choice in
             guard rules.indices.contains(i) else { return }
             switch choice {
             case .edit: editing = i
+            case .up: swap(i, above)
+            case .down: swap(i, below)
             case .run: run(i)
             case .duplicate:
                 var copy = rules[i]
@@ -175,6 +206,11 @@ struct RulesSettings: View {
             case .delete: confirmDelete(i)
             }
         }
+    }
+
+    private func swap(_ i: Int, _ j: Int?) {
+        guard let j, rules.indices.contains(i), rules.indices.contains(j) else { return }
+        withAnimation(.easeOut(duration: 0.15)) { model.prefs.update { $0.rules.swapAt(i, j) } }
     }
 
     private func confirmDelete(_ i: Int) {
@@ -188,7 +224,7 @@ struct RulesSettings: View {
     }
 
     private func newRule() {
-        model.prefs.update { $0.rules.append(Config.Rule(name: "", enabled: false)) }
+        model.prefs.update { $0.rules.append(Config.Rule(enabled: false, then: Config.Rule.startingAction)) }
         editing = rules.count - 1
     }
 
@@ -196,7 +232,7 @@ struct RulesSettings: View {
     private func back(from i: Int) {
         editing = nil
         if rules.indices.contains(i), rules[i].name.trimmingCharacters(in: .whitespaces).isEmpty, !rules[i].isComplete,
-           rules[i].then == Config.Rule.Then() {
+           [Config.Rule.startingAction, Config.Rule.Then()].contains(rules[i].then) {
             model.prefs.update { $0.rules.remove(at: i) }
         }
     }
@@ -258,6 +294,20 @@ struct RulesSettings: View {
         let c = f.criteria
         let what = [c.from, c.to, c.subject, c.query].compactMap { $0 }.joined(separator: " · ")
         return what + ((f.action.removeLabelIds ?? []).contains("INBOX") ? " (post can't show all of this one)" : " (leaves mail in the inbox)")
+    }
+}
+
+extension Config.Rule {
+    /// What a new rule does until you change it: archive the mail, marked as read.
+    static let startingAction = Then(markRead: true)
+}
+
+private struct RuleCard: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.panel))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.border, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 }
 
@@ -497,7 +547,11 @@ struct RuleEditor: View {
             }
             .padding(.top, 4)
         }
-        .onAppear { forwarding = rule.then.forward.filled != nil }
+        .onAppear {
+            forwarding = rule.then.forward.filled != nil
+            // A new rule starts with the two conditions most rules use. One left empty doesn't count.
+            if !rule.enabled, Condition.allCases.filter(isSet).allSatisfy({ $0 == .from }) { pending = [.from, .subject] }
+        }
     }
 
     private var accountMenu: DropdownSection<String> {
@@ -507,6 +561,16 @@ struct RuleEditor: View {
     }
 
     static let join: CGFloat = 30
+    static let label: CGFloat = 210
+
+    /// As wide as its longest choice, or the rest of the row when that's less (a long folder, a narrow window).
+    private func fittingDropdown<V: Hashable>(_ value: V, _ sections: [DropdownSection<V>], _ pick: @escaping (V) -> Void) -> some View {
+        ViewThatFits(in: .horizontal) {
+            Dropdown(selection: value, sections: sections, onSelect: pick)
+            Dropdown(selection: value, sections: sections, fills: true, onSelect: pick)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 
     private func step<C: View>(_ n: Int, _ title: String, done: Bool, @ViewBuilder _ content: () -> C) -> some View {
         HStack(alignment: .top, spacing: 16) {
@@ -528,7 +592,7 @@ struct RuleEditor: View {
     private func conditionRow(_ c: Condition, first: Bool) -> some View {
         HStack(spacing: 10) {
             joinWord(!first)
-            Dropdown(selection: c, sections: Condition.menu([c] + unused), width: 210) { change(c, to: $0) }
+            Dropdown(selection: c, sections: Condition.menu([c] + unused), width: Self.label) { change(c, to: $0) }
             if let kp = c.keyPath {
                 TextField("", text: text(kp), prompt: Text(c.example).foregroundStyle(Theme.faint))
                     .focused($focus, equals: c)
@@ -544,7 +608,7 @@ struct RuleEditor: View {
         HStack(spacing: 10) {
             joinWord(true)
             Text(a.label).font(.system(size: 13)).foregroundStyle(Theme.ink)
-                .padding(.horizontal, 10).frame(width: 210, height: 30, alignment: .leading)
+                .padding(.horizontal, 10).frame(width: Self.label, height: 30, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 7).fill(Theme.panel))
                 .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.border, lineWidth: 1))
             if a == .forward {
@@ -561,17 +625,15 @@ struct RuleEditor: View {
         HStack(spacing: 10) {
             joinWord(false)
             chip("Inbox")
-            Dropdown(selection: rule.then.keepInInbox, sections: [DropdownSection(items: [
+            fittingDropdown(rule.then.keepInInbox, [DropdownSection(items: [
                 (false, "Take it out of the inbox"), (true, "Keep it in the inbox"),
             ])]) { v in set { $0.then.keepInInbox = v } }
-            Spacer()
-            Color.clear.frame(width: 22, height: 1)
         }
     }
 
     private func chip(_ label: String) -> some View {
         Text(label).font(.system(size: 13)).foregroundStyle(Theme.ink)
-            .padding(.horizontal, 10).frame(width: 210, height: 30, alignment: .leading)
+            .padding(.horizontal, 10).frame(width: Self.label, height: 30, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 7).fill(Theme.panel))
             .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.border, lineWidth: 1))
     }
@@ -587,8 +649,9 @@ struct RuleEditor: View {
             if newFolder {
                 BoxedField(prompt: "New folder's name, e.g. Receipts/Food", text: text(\.then.folder))
                 Button("Cancel") { newFolder = false; set { $0.then.folder = nil } }.buttonStyle(QuietButtonStyle())
+                Color.clear.frame(width: 22, height: 1)
             } else {
-                Dropdown(selection: current ?? "", sections: [
+                fittingDropdown(current ?? "", [
                     DropdownSection(items: [("", rule.then.keepInInbox ? "No folder" : "Archive")]),
                     DropdownSection(title: options.isEmpty ? nil : "Folders", items: options.map { ($0, $0) }),
                     DropdownSection(items: [(newTag, "New folder…")]),
@@ -596,9 +659,7 @@ struct RuleEditor: View {
                     if v == newTag { newFolder = true; set { $0.then.folder = nil } }
                     else { set { $0.then.folder = v.isEmpty ? nil : v } }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Color.clear.frame(width: 22, height: 1)
         }
     }
 }

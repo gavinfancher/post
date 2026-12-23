@@ -24,16 +24,29 @@ struct PostApp: App {
         .defaultSize(width: 1320, height: 820)
         .defaultLaunchBehavior(.presented)
         .windowStyle(.hiddenTitleBar) // post draws its own strip; see WindowChrome.swift
+        .windowToolbarStyle(.unified(showsTitle: false))
         .commands { PostCommands(model: model) }
 
-        WindowGroup("New Message", id: "compose", for: UUID.self) { $id in
+        // A new id when the default size changes: macOS keeps the last size per id, over the default.
+        WindowGroup("New Message", id: "compose-large", for: UUID.self) { $id in
             ComposeWindow(id: id)
                 .environment(model)
         }
-        .defaultSize(width: 680, height: 560)
+        .defaultSize(width: 920, height: 760)
         .restorationBehavior(.disabled)
         .defaultLaunchBehavior(.suppressed)
         .windowToolbarStyle(.unified(showsTitle: true))
+        .commandsRemoved()
+
+        Window("Settings", id: "settings") {
+            SettingsWindow()
+                .environment(model)
+        }
+        .defaultSize(width: 1000, height: 720)
+        .restorationBehavior(.disabled)
+        .defaultLaunchBehavior(.suppressed)
+        .windowStyle(.hiddenTitleBar)
+        .windowToolbarStyle(.unified(showsTitle: false))
         .commandsRemoved()
 
         MenuBarExtra(isInserted: Binding(get: { model.prefs.menuBarExtra }, set: { model.prefs.menuBarExtra = $0 })) {
@@ -58,7 +71,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        MainActor.assumeIsolated { AppModel.shared.cleanUp() }
+        MainActor.assumeIsolated {
+            AppearanceController.shared.saveIcon()
+            AppModel.shared.cleanUp()
+        }
     }
 
     /// Closing the window keeps post running, like Mail: mail stays loaded and keeps syncing (badge,

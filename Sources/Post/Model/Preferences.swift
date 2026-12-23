@@ -135,6 +135,23 @@ final class Preferences {
     var cacheAttachments: Bool { get { config.cache.attachments } set { update { $0.cache.attachments = newValue } } }
     var cachePrefetch: Int { get { config.cache.prefetch } set { update { $0.cache.prefetch = newValue } } }
 
+    /// How to show mail from this address: its own setting, else the one for everyone.
+    func darkMail(for email: String) -> Config.DarkMail { config.reading.darkMailSenders[email.lowercased()] ?? darkMail }
+
+    func hasOwnDarkMail(_ email: String) -> Bool { config.reading.darkMailSenders[email.lowercased()] != nil }
+
+    /// nil: back to the setting for everyone.
+    func setDarkMail(_ mode: Config.DarkMail?, for email: String) {
+        update { $0.reading.darkMailSenders[email.lowercased()] = mode }
+    }
+
+    /// Flips how one sender's mail is shown, from an email of theirs. Flipping back to what everyone gets
+    /// forgets the sender, so the list keeps only real exceptions.
+    func flipDarkMail(for email: String, designed: Bool) {
+        let want = !darkMail(for: email).showsDark(designed: designed)
+        setDarkMail(darkMail.showsDark(designed: designed) == want ? nil : want ? .always : .off, for: email)
+    }
+
     func isTrusted(_ email: String) -> Bool {
         config.privacy.trustedSenders.contains { $0.caseInsensitiveCompare(email) == .orderedSame }
     }

@@ -1,10 +1,10 @@
 .PHONY: run demo test app install build cli clean
 
 run:          ## run post from source (your accounts)
-	swift run Post
+	swift run $$(./scripts/sdk-flags.sh) Post
 
 demo:         ## run post with two made-up accounts, offline
-	swift run Post --demo
+	swift run $$(./scripts/sdk-flags.sh) Post --demo
 
 test:         ## PostKit tests: parsing, building, the privacy filters
 	swift test
@@ -22,7 +22,8 @@ build: app   ## quit post, install the new build into /Applications and open it
 	@for i in $$(seq 50); do pgrep -f /Applications/post.app/Contents/MacOS/Post >/dev/null || break; sleep 0.2; done
 	rm -rf /Applications/post.app
 	cp -R build/post.app /Applications/post.app
-	open /Applications/post.app
+	@# macOS can take a moment longer to forget the old copy, and open fails with -600 until it has. Try for 5 s.
+	@for i in $$(seq 9); do open /Applications/post.app 2>/dev/null && exit 0; sleep 0.5; done; open /Applications/post.app
 
 cli: app      ## put the post command on your PATH (~/.local/bin/post → the app)
 	mkdir -p $(HOME)/.local/bin

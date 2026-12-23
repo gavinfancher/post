@@ -12,6 +12,11 @@ struct SidebarSettings: View {
     private var cfg: Config.Sidebar { prefs.config.sidebar }
 
     var body: some View {
+        // In a narrow window (half a MacBook screen) the preview and the margins give way to the lists.
+        GeometryReader { g in layout(narrow: g.size.width < 640) }
+    }
+
+    private func layout(narrow: Bool) -> some View {
         HStack(alignment: .top, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
@@ -138,31 +143,31 @@ struct SidebarSettings: View {
                             .disabled(cfg == Config.Sidebar())
                     }
                 }
-                .padding(24)
+                .padding(.vertical, 24).padding(.leading, 24).padding(.trailing, narrow ? 14 : 24)
                 .frame(maxWidth: 600, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollIndicators(.automatic)
 
-            preview
+            preview(narrow: narrow)
         }
     }
 
     /// The real sidebar, looking but not touchable, in a column of its own.
-    private var preview: some View {
+    private func preview(narrow: Bool) -> some View {
         VStack(spacing: 12) {
             Text("PREVIEW").font(Theme.mono(10, .medium)).tracking(1.2).foregroundStyle(Theme.faint)
                 .frame(maxWidth: .infinity)
             SidebarView(preview: true)
                 .allowsHitTesting(false)
-                .frame(width: 240)
+                .frame(width: narrow ? 190 : 240)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.border, lineWidth: 1))
                 .shadow(color: .black.opacity(ThemeState.shared.dark ? 0.35 : 0.08), radius: 12, y: 4)
         }
-        .padding(.horizontal, 24).padding(.vertical, 24)
-        .frame(width: 288)
+        .padding(.vertical, 24)
+        .frame(width: narrow ? 214 : 288)
         .frame(maxHeight: .infinity)
         .background(Theme.panel.opacity(0.5))
         .overlay(alignment: .leading) { Rectangle().fill(Theme.border).frame(width: 1) }
@@ -299,6 +304,7 @@ struct MiniSegmented<Value: Hashable>: View {
                 .buttonStyle(.plain)
             }
         }
+        .fixedSize() // the names next to it give way first
         .padding(2)
         .background(RoundedRectangle(cornerRadius: 7).fill(Theme.panel2))
     }

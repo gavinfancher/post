@@ -30,17 +30,13 @@ struct AppearanceSettings: View {
 
             Card(title: "App icon", key: "appearance.icon, appearance.iconColor",
                  note: "The Dock shows it while post is open. Finder, and the Dock while post is closed, keep the usual one: changing that would break the app's signature.") {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 12) {
-                        ForEach(Config.IconStyle.allCases, id: \.self) { s in
-                            IconTile(style: s, color: AppearanceController.iconColor(a), selected: a.icon == s) {
-                                prefs.update { $0.appearance.icon = s }
-                            }
-                        }
-                    }
-                    .padding(14)
+                // Smaller in a narrow window, so all of them stay in view.
+                ViewThatFits(in: .horizontal) {
+                    icons(size: 80, spacing: 12)
+                    icons(size: 64, spacing: 6)
                 }
-                .scrollIndicators(.never)
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 Rectangle().fill(Theme.border).frame(height: 1)
                 SettingRow(label: a.icon == .mono ? "Icon color (Mono is always white)" : "Icon color matches the accent") {
                     Toggle("", isOn: Binding(get: { a.iconColor == "app" }, set: { linked in
@@ -64,6 +60,16 @@ struct AppearanceSettings: View {
             }
         }
     }
+
+    private func icons(size: CGFloat, spacing: CGFloat) -> some View {
+        HStack(spacing: spacing) {
+            ForEach(Config.IconStyle.allCases, id: \.self) { s in
+                IconTile(style: s, color: AppearanceController.iconColor(a), size: size, selected: a.icon == s) {
+                    prefs.update { $0.appearance.icon = s }
+                }
+            }
+        }
+    }
 }
 
 /// A small picture of post in a mode: sidebar, list, an open message, an accent dot.
@@ -81,7 +87,8 @@ private struct ModeTile: View {
     var body: some View {
         Button(action: action) {
             VStack(spacing: 9) {
-                Group {
+                // An overlay, so the picture is cropped to the tile and never makes the page wider than the window.
+                Color.clear.frame(height: 92).overlay(alignment: .leading) {
                     switch mode {
                     case .dark: picture(Self.dark)
                     case .light: picture(Self.light)
@@ -93,7 +100,6 @@ private struct ModeTile: View {
                         }
                     }
                 }
-                .frame(height: 92)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? Theme.accent : Theme.border, lineWidth: selected ? 2 : 1))
                 Text(mode == .dark ? "Dark" : mode == .light ? "Light" : "Match macOS")
@@ -225,6 +231,7 @@ private struct Swatch: View {
 private struct IconTile: View {
     let style: Config.IconStyle
     let color: UInt32
+    let size: CGFloat
     let selected: Bool
     let action: () -> Void
     @State private var hover = false
@@ -234,7 +241,7 @@ private struct IconTile: View {
             VStack(spacing: 7) {
                 Image(nsImage: AppIcon.image(style, color: color, px: 160))
                     .resizable()
-                    .frame(width: 80, height: 80)
+                    .frame(width: size, height: size)
                     .padding(8)
                     .background(RoundedRectangle(cornerRadius: 12).fill(selected ? Theme.accentSoft : hover ? Theme.panel2 : .clear))
                     .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(selected ? Theme.accent : .clear, lineWidth: 2))

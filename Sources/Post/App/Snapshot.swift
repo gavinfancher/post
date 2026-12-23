@@ -25,12 +25,18 @@ enum Snapshot {
                     UserDefaults.standard.set(page, forKey: "settingsTab")
                     model.openSettings()
                     await wait(1.2)
-                    capture(dir.appendingPathComponent("s-\(mode.rawValue)-\(page).png"))
+                    capture(dir.appendingPathComponent("s-\(mode.rawValue)-\(page).png"), window: settingsWindow)
                 }
-                model.settingsOpen = false
+                settingsWindow?.close()
                 await wait(0.8)
                 capture(dir.appendingPathComponent("s-\(mode.rawValue)-main.png"))
             }
+            NSApp.terminate(nil)
+            return
+        }
+        // POST_SNAPSHOT_CHROME=1: just the traffic lights, measured and drawn in each window state.
+        if ProcessInfo.processInfo.environment["POST_SNAPSHOT_CHROME"] != nil {
+            await chrome(to: dir, wait: wait)
             NSApp.terminate(nil)
             return
         }
@@ -71,25 +77,25 @@ enum Snapshot {
             }
             PostDialog.shared.close(cancelled: true)
         }
-        // Settings › Sidebar, drawn into a window of our own (the Settings scene can't be opened from here).
+        // Settings › Sidebar, drawn into a window of our own, tall enough to show the whole page.
         UserDefaults.standard.set("sidebar", forKey: "settingsTab")
         let settings = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 1500), styleMask: [.titled], backing: .buffered, defer: false)
-        settings.contentView = NSHostingView(rootView: SettingsView().environment(model).frame(width: 1000, height: 1500))
+        settings.contentView = NSHostingView(rootView: SettingsView().environment(model).environment(WindowState()).frame(width: 1000, height: 1500))
         settings.orderFront(nil)
         await wait(1)
         capture(dir.appendingPathComponent("9-settings-sidebar.png"), window: settings)
         settings.orderOut(nil)
-        // Settings › Rules, over the mail as it really opens: the list, then a rule open in the editor.
+        // Settings › Rules, in its real window: the list, then a rule open in the editor.
         UserDefaults.standard.set("rules", forKey: "settingsTab")
         model.openSettings()
         await wait(1.5)
-        capture(dir.appendingPathComponent("10-settings-rules.png"))
+        capture(dir.appendingPathComponent("10-settings-rules.png"), window: settingsWindow)
         if !model.prefs.config.rules.isEmpty {
             model.editRule = 0
             await wait(1.5)
-            capture(dir.appendingPathComponent("13-settings-rule-editor.png"))
+            capture(dir.appendingPathComponent("13-settings-rule-editor.png"), window: settingsWindow)
         }
-        model.settingsOpen = false
+        settingsWindow?.close()
         await wait(0.5)
         model.compose(to: "", subject: "", body: "")
         await wait(2)
@@ -97,6 +103,42 @@ enum Snapshot {
             capture(dir.appendingPathComponent("6-compose.png"), window: w)
         }
         NSApp.terminate(nil)
+    }
+
+    private static var settingsWindow: NSWindow? {
+        NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("settings") == true }
+    }
+
+    /// Prints where macOS put the window buttons (points, from the window's top-left) as the window changes.
+    private static func chrome(to dir: URL, wait: (Double) async -> Void) async {
+        guard let w = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) else { return }
+        func report(_ name: String, _ w: NSWindow) {
+            print("\(name): window \(Int(w.frame.width))x\(Int(w.frame.height)) key=\(w.isKeyWindow) fullScreen=\(w.styleMask.contains(.fullScreen)) scale=\(w.backingScaleFactor)")
+            for (n, type) in [("close", NSWindow.ButtonType.closeButton), ("minimize", .miniaturizeButton), ("zoom", .zoomButton)] {
+                guard let b = w.standardWindowButton(type) else { print("  \(n): none"); continue }
+                let f = b.convert(b.bounds, to: nil)
+                print("  \(n): size \(f.width)x\(f.height) center x=\(f.midX) y=\(w.frame.height - f.midY)")
+            }
+            capture(dir.appendingPathComponent("chrome-\(name).png"), window: w)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        w.makeKeyAndOrderFront(nil)
+        await wait(0.8)
+        report("active", w)
+        w.setContentSize(NSSize(width: 1000, height: 640))
+        await wait(0.8)
+        report("resized", w)
+        w.toggleFullScreen(nil)
+        await wait(3)
+        report("fullscreen", w)
+        w.toggleFullScreen(nil)
+        await wait(3)
+        report("after-fullscreen", w)
+        AppModel.shared.openSettings()
+        await wait(1.5)
+        report("inactive", w)
+        if let s = settingsWindow { report("settings", s) }
+        fflush(stdout)
     }
 
     static func capture(_ url: URL, window: NSWindow? = nil) {

@@ -144,6 +144,8 @@ struct Brand: View {
                 .font(Theme.mono(12.5, .semibold))
                 .tracking(3)
                 .foregroundStyle(Theme.text)
+                .padding(.trailing, -3) // tracking adds a gap after the T too, which would put it off center
+                .fixedSize() // never wraps to "POS / T" in a narrow sidebar
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("post")

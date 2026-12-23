@@ -2,8 +2,26 @@ import AppKit
 import PostKit
 import SwiftUI
 
-/// Settings: a panel over the mail in the main window (see `SettingsOverlay`), with its pages listed
-/// down the left and the open one on the right. Every control here is post's own (Controls.swift).
+/// The Settings window (⌘,): the same strip and traffic lights as the main one. Esc or ⌘W closes it.
+struct SettingsWindow: View {
+    @State private var window = WindowState()
+
+    var body: some View {
+        SettingsView()
+            .environment(window)
+            .plainScrollEdges()
+            .background(WindowConfigurator(state: window))
+            .ignoresSafeArea(.container, edges: .top)
+            // Narrow enough to tile to half of a MacBook screen (756 of 1512 points; less with tiling margins).
+            .frame(minWidth: 740, minHeight: 480)
+            .background(Theme.bg)
+            // The main window shows every message; repeat it here while this is the window being used.
+            .overlay(alignment: .bottom) { if window.isKey { ToastView() } }
+    }
+}
+
+/// Settings: its pages listed down the left and the open one on the right. Every control here is
+/// post's own (Controls.swift).
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     /// Which page is open; the sidebar's "Customize sidebar…" sets it to "sidebar".
@@ -24,26 +42,26 @@ struct SettingsView: View {
         let page = Self.pages.first { $0.id == tab } ?? Self.pages[0]
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Settings").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.text)
-                    .padding(.horizontal, 10).padding(.top, 20).padding(.bottom, 14)
+                ChromeStrip(background: Theme.side, reserveLights: true) {
+                    Text("Settings").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                        .frame(maxWidth: .infinity) // centered between the window buttons and the edge, like the brand
+                }
+                .padding(.bottom, 8)
                 ForEach(Self.pages, id: \.id) { p in
                     NavItem(title: p.title, symbol: p.symbol, selected: p.id == page.id) { tab = p.id }
                 }
+                .padding(.horizontal, 10)
                 Spacer()
             }
-            .padding(.horizontal, 10)
             .frame(width: 200)
             .background(Theme.side)
             Rectangle().fill(Theme.border).frame(width: 1)
 
             VStack(spacing: 0) {
-                HStack {
-                    Text(page.title).font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.text)
-                    Spacer()
-                    IconButton(symbol: "xmark", help: "Close (esc)") { model.settingsOpen = false }
+                ChromeStrip(background: Theme.bg) {
+                    Text(page.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
+                        .padding(.leading, 10)
                 }
-                .padding(.horizontal, 24).frame(height: 58)
-                Rectangle().fill(Theme.border).frame(height: 1)
                 Group {
                     switch page.id {
                     case "sidebar": SidebarSettings()

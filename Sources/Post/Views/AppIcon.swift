@@ -92,6 +92,8 @@ final class AppearanceController {
     private var observer: NSKeyValueObservation?
     private var current = Config.Appearance()
     private var iconKey = ""
+    private var unsavedIcon: (key: String, style: Config.IconStyle, color: UInt32)?
+    private var iconTask: Task<Void, Never>?
 
     /// Safe to call before the app has finished launching: the parts that need NSApp wait for `install`.
     func apply(_ a: Config.Appearance) {
@@ -133,8 +135,8 @@ final class AppearanceController {
         a.iconColor == "app" ? (Accent.color(a.accent) ?? 0xEF8A73) : (Accent.color(a.iconColor) ?? 0xEF8A73)
     }
 
-    /// The Dock icon while post runs. (The icon in Finder, and in the Dock while post is closed, stays
-    /// the one built into the app: changing that would break the app's signature.)
+    /// The Dock icon: at once on the running app, and a moment later on post.app itself, so it stays
+    /// the same after post quits (in the Dock, Finder and Spotlight).
     private func updateIcon(_ a: Config.Appearance, accent: UInt32) {
         guard let app = NSApp else { return }
         let color = Self.iconColor(a)
@@ -142,5 +144,32 @@ final class AppearanceController {
         guard key != iconKey else { return }
         iconKey = key
         app.applicationIconImage = AppIcon.image(a.icon, color: color)
+
+        // The demo leaves the real app's icon alone, and `swift run` has no bundle to put one on.
+        // (Not `AppModel.shared.isDemoLaunch`: AppModel's init calls this.)
+        let demo = CommandLine.arguments.contains("--demo") || ProcessInfo.processInfo.environment["POST_DEMO"] == "1"
+        guard !demo, Bundle.main.bundleURL.pathExtension == "app" else { return }
+        unsavedIcon = (key, a.icon, color)
+        iconTask?.cancel()
+        iconTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000) // the color picker sends many changes in a row
+            guard !Task.isCancelled else { return }
+            self?.saveIcon()
+        }
+    }
+
+    /// Puts the icon on post.app as a Finder custom icon. That's an extra file beside `Contents`, outside
+    /// what the signature seals: the app stays valid and keeps its keychain access. (Only
+    /// `codesign --verify --strict` objects.) Installing a new build removes it; the next launch puts it back.
+    func saveIcon() {
+        iconTask?.cancel()
+        guard let (key, style, color) = unsavedIcon else { return }
+        unsavedIcon = nil
+        let path = Bundle.main.bundlePath
+        let mark = "\(key)|\(path)" // each copy of post.app has its own icon
+        if UserDefaults.standard.string(forKey: "bundleIcon") == mark, FileManager.default.fileExists(atPath: path + "/Icon\r") { return }
+        guard NSWorkspace.shared.setIcon(AppIcon.image(style, color: color), forFile: path) else { return }
+        UserDefaults.standard.set(mark, forKey: "bundleIcon")
+        NSWorkspace.shared.noteFileSystemChanged(path) // or the Dock can keep showing the old one
     }
 }

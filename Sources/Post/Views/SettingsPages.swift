@@ -130,10 +130,15 @@ struct PrivacySettings: View {
 
 struct ReadingSettings: View {
     @Environment(AppModel.self) private var model
+    @State private var showSenders = false
 
     var body: some View {
+        if showSenders { DarkMailSenders { showSenders = false } } else { main }
+    }
+
+    private var main: some View {
         @Bindable var prefs = model.prefs
-        Page {
+        return Page {
             Card(title: "Reading", note: "Grouping off: every email is its own row, and archiving or moving one moves only that email. On: one row per conversation, like Gmail.") {
                 SwitchRow(label: "Mark emails read when opened", key: "reading.markReadOnOpen", isOn: $prefs.markReadOnOpen)
                 SwitchRow(label: "Show a preview line in the list", key: "reading.showSnippets", isOn: $prefs.showSnippets)
@@ -144,6 +149,16 @@ struct ReadingSettings: View {
                 ChoiceRow(label: "Dark mail", key: "reading.darkMail", value: $prefs.darkMail, options: [
                     (.auto, "Text mail dark, newsletters as sent"), (.always, "Everything dark (inverts newsletters)"), (.off, "Everything as sent"),
                 ])
+                Button { showSenders = true } label: {
+                    SettingRow(label: "Senders shown their own way") {
+                        let n = prefs.config.reading.darkMailSenders.count
+                        Text(n == 0 ? "None" : "\(n)").font(.system(size: 12.5)).foregroundStyle(Theme.muted)
+                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.faint)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .configKey("reading.darkMailSenders")
             }
             HoverActionsCard()
             Card(title: "Sending") {
@@ -305,6 +320,39 @@ private struct TrustedSenders: View {
     }
 }
 
+/// Senders whose mail is always dark, or always as sent, whatever "Dark mail" says.
+private struct DarkMailSenders: View {
+    @Environment(AppModel.self) private var model
+    let back: () -> Void
+    @State private var search = ""
+
+    var body: some View {
+        let prefs = model.prefs
+        let all = prefs.config.reading.darkMailSenders
+        let q = search.trimmingCharacters(in: .whitespaces).lowercased()
+        let shown = all.keys.filter { q.isEmpty || $0.contains(q) }.sorted()
+        Page {
+            BackLink(title: "Reading", action: back)
+            Text("Mail from these senders is shown the way you picked, whatever “Dark mail” says. Add someone with the sun or moon button on one of their emails.")
+                .font(.system(size: 12.5)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+            if all.count > 5 || !search.isEmpty { FilterField(prompt: "Search \(all.count) senders", text: $search) }
+            Card(title: "Senders shown their own way", key: "reading.darkMailSenders") {
+                if shown.isEmpty {
+                    Text(all.isEmpty ? "None yet." : "No sender matches “\(search)”.").font(.system(size: 12.5)).foregroundStyle(Theme.faint)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                }
+                ForEach(shown, id: \.self) { s in
+                    SettingRow(label: s) {
+                        MiniSegmented(options: [(Config.DarkMail.always, "Dark"), (.off, "As sent")],
+                                      selection: Binding(get: { all[s] ?? .off }, set: { prefs.setDarkMail($0, for: s) }))
+                        RemoveButton(help: "Show their mail like everyone else's") { prefs.setDarkMail(nil, for: s) }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Where every setting lives, with ways to open it.
 private struct ConfigFileCard: View {
     @Environment(AppModel.self) private var model
@@ -358,33 +406,44 @@ private struct HoverActionsCard: View {
                 }
                 .frame(maxWidth: 520)
 
-                HStack(spacing: 8) {
-                    ForEach(Config.HoverAction.allCases, id: \.self) { a in
-                        let on = chosen.contains(a)
-                        Button {
-                            model.prefs.update { c in
-                                if on { c.reading.hoverActions.removeAll { $0 == a } } else { c.reading.hoverActions.append(a) }
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: HoverBar.look(a).symbol).font(.system(size: 11.5))
-                                Text(HoverBar.name(a)).font(.system(size: 12.5, weight: on ? .medium : .regular))
-                                if on, let n = chosen.firstIndex(of: a) {
-                                    Text("\(n + 1)").font(Theme.mono(10, .semibold)).foregroundStyle(Theme.accent)
-                                }
-                            }
-                            .foregroundStyle(on ? Theme.text : Theme.muted)
-                            .padding(.horizontal, 10).frame(height: 28)
-                            .background(RoundedRectangle(cornerRadius: 7).fill(on ? Theme.accentSoft : Theme.panel2))
-                            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(on ? Theme.accent.opacity(0.6) : Theme.border, lineWidth: 1))
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!on && chosen.count >= 5)
+                ViewThatFits(in: .horizontal) {
+                    choices(Config.HoverAction.allCases)
+                    VStack(alignment: .leading, spacing: 8) { // two rows in a narrow window
+                        choices(Array(Config.HoverAction.allCases.prefix(3)))
+                        choices(Array(Config.HoverAction.allCases.dropFirst(3)))
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(14)
+        }
+    }
+
+    private func choices(_ actions: [Config.HoverAction]) -> some View {
+        HStack(spacing: 8) {
+            ForEach(actions, id: \.self) { a in
+                let on = chosen.contains(a)
+                Button {
+                    model.prefs.update { c in
+                        if on { c.reading.hoverActions.removeAll { $0 == a } } else { c.reading.hoverActions.append(a) }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: HoverBar.look(a).symbol).font(.system(size: 11.5))
+                        Text(HoverBar.name(a)).font(.system(size: 12.5, weight: on ? .medium : .regular))
+                        if on, let n = chosen.firstIndex(of: a) {
+                            Text("\(n + 1)").font(Theme.mono(10, .semibold)).foregroundStyle(Theme.accent)
+                        }
+                    }
+                    .foregroundStyle(on ? Theme.text : Theme.muted)
+                    .padding(.horizontal, 10).frame(height: 28)
+                    .background(RoundedRectangle(cornerRadius: 7).fill(on ? Theme.accentSoft : Theme.panel2))
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(on ? Theme.accent.opacity(0.6) : Theme.border, lineWidth: 1))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!on && chosen.count >= 5)
+            }
         }
     }
 }
@@ -425,7 +484,8 @@ private struct SizeTiers: View {
                                     Text(unit).font(.system(size: 11.5, weight: .medium))
                                 }
                                 .foregroundStyle(on ? Theme.text : Theme.ink)
-                                Text(estimate(mb, stats)).font(.system(size: 10.5)).foregroundStyle(Theme.faint).lineLimit(1)
+                                Text(estimate(mb, stats)).font(.system(size: 10.5)).foregroundStyle(Theme.faint).lineLimit(1).minimumScaleFactor(0.85)
+                                    .padding(.horizontal, 3)
                             }
                             .frame(maxWidth: .infinity).frame(height: 62)
                             .background(RoundedRectangle(cornerRadius: 9).fill(on ? Theme.accentSoft : Theme.panel2))
@@ -465,6 +525,6 @@ private struct SizeTiers: View {
         let per = Double(s.bytes) / Double(s.messages)
         let n = Double(mb) * 1_048_576 / per
         let rounded = n >= 10_000 ? "\(Int((n / 1000).rounded()))k" : n >= 1000 ? String(format: "%.1fk", n / 1000) : "\(Int(n))"
-        return "about \(rounded) emails"
+        return "~\(rounded) emails"
     }
 }

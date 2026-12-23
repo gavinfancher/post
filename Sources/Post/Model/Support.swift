@@ -154,11 +154,17 @@ final class KeyMonitor {
 
     private func handle(_ e: NSEvent) -> Bool {
         let model = AppModel.shared
-        // Settings sits over the mail: Esc closes it, and the mail's shortcuts stay off while it's open.
-        if model.settingsOpen {
-            guard e.keyCode == 53, NSApp.keyWindow?.identifier?.rawValue.hasPrefix("main") == true,
-                  !FloatingMenu.shared.isOpen, !PostDialog.shared.isOpen else { return false }
-            model.settingsOpen = false
+        // ⌘⌫ while typing, in any window, deletes back to the start of the line, as everywhere on macOS.
+        // The menu's Move to Trash has the same shortcut and would otherwise get it first.
+        if e.keyCode == 51, e.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+           let text = NSApp.keyWindow?.firstResponder as? NSTextView, text.isEditable {
+            text.doCommand(by: #selector(NSResponder.deleteToBeginningOfLine(_:)))
+            return true
+        }
+        // Esc closes the Settings window. The mail's shortcuts below only work in the main one.
+        if let w = NSApp.keyWindow, w.identifier?.rawValue.hasPrefix("settings") == true {
+            guard e.keyCode == 53, !FloatingMenu.shared.isOpen, !PostDialog.shared.isOpen else { return false }
+            w.performClose(nil)
             return true
         }
         guard model.prefs.singleKeyShortcuts, model.hasAccounts else { return false }

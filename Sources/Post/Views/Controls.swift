@@ -32,12 +32,15 @@ struct DropdownSection<Value: Hashable> {
     var items: [(value: Value, label: String)]
 }
 
-/// A field-shaped button that opens post's own menu under it, with headed groups of choices.
+/// A field-shaped button that opens post's own menu under it, exactly as wide, with headed groups of choices.
+/// Without a `width` it's as wide as its longest choice, so none is cut short in either.
 struct Dropdown<Value: Hashable>: View {
     let selection: Value?
     var placeholder = "Choose…"
     let sections: [DropdownSection<Value>]
     var width: CGFloat? = nil
+    /// Take the room there is instead of sizing to the choices: for when the longest one doesn't fit.
+    var fills = false
     let onSelect: (Value) -> Void
 
     @State private var frame: CGRect = .zero
@@ -55,13 +58,15 @@ struct Dropdown<Value: Hashable>: View {
                     .font(.system(size: 13))
                     .foregroundStyle(label == nil ? Theme.faint : Theme.text)
                     .lineLimit(1)
+                    .modifier(WidestChoice(labels: width == nil && !fills ? sections.flatMap { $0.items.map(\.label) } : []))
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.down").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(Theme.muted)
+                    .frame(width: 12)
             }
             .padding(.horizontal, 10)
             .frame(height: 30)
             .frame(width: width)
-            .fixedSize(horizontal: width == nil, vertical: false)
+            .fixedSize(horizontal: width == nil && !fills, vertical: false)
             .background(RoundedRectangle(cornerRadius: 7).fill(hover ? Theme.elev : Theme.panel2))
             .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.borderStrong, lineWidth: 1))
             .contentShape(Rectangle())
@@ -80,7 +85,7 @@ struct Dropdown<Value: Hashable>: View {
             point = NSEvent.mouseLocation
         }
         FloatingMenu.shared.show(at: point) {
-            DropdownMenu(sections: sections, selection: selection, minWidth: width) { v in
+            DropdownMenu(sections: sections, selection: selection, width: width) { v in
                 FloatingMenu.shared.close()
                 onSelect(v)
             }
@@ -100,11 +105,27 @@ extension FloatingMenu {
     }
 }
 
+/// Makes room for the longest of `labels`, without showing them.
+private struct WidestChoice: ViewModifier {
+    let labels: [String]
+
+    func body(content: Content) -> some View {
+        ZStack(alignment: .leading) {
+            ForEach(Array(labels.enumerated()), id: \.offset) { _, l in
+                Text(l.prefix(44)).font(.system(size: 13)).lineLimit(1).hidden() // a very long folder path doesn't count
+            }
+            content
+        }
+    }
+}
+
 /// The open menu of a `Dropdown`.
 struct DropdownMenu<Value: Hashable>: View {
     let sections: [DropdownSection<Value>]
     let selection: Value?
     var minWidth: CGFloat = 180
+    /// Exactly this wide, to line up with the field it opened from.
+    var width: CGFloat? = nil
     let onSelect: (Value) -> Void
 
     var body: some View {
@@ -117,7 +138,8 @@ struct DropdownMenu<Value: Hashable>: View {
             }
         }
         .padding(5)
-        .frame(minWidth: max(minWidth, 180), alignment: .leading)
+        .frame(minWidth: width == nil ? minWidth : nil, alignment: .leading)
+        .frame(width: width)
         .background(RoundedRectangle(cornerRadius: 10).fill(Theme.elev))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.borderStrong, lineWidth: 1))
     }
@@ -128,7 +150,7 @@ struct DropdownMenu<Value: Hashable>: View {
                 if n > 0 { Rectangle().fill(Theme.border).frame(height: 1).padding(.vertical, 4) }
                 if let t = s.title {
                     Text(t).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.faint)
-                        .padding(.horizontal, 9).padding(.top, 5).padding(.bottom, 3)
+                        .padding(.horizontal, 5).padding(.top, 5).padding(.bottom, 3)
                 }
                 ForEach(Array(s.items.enumerated()), id: \.offset) { _, item in
                     DropdownRow(label: item.label, selected: item.value == selection) { onSelect(item.value) }
@@ -147,11 +169,13 @@ private struct DropdownRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
-                Text(label).font(.system(size: 13)).foregroundStyle(Theme.text).lineLimit(1)
-                Spacer(minLength: 12)
-                if selected { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.accent) }
+                Text(label).font(.system(size: 13)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                if selected {
+                    Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.accent).frame(width: 12)
+                }
             }
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 5) // with the menu's own 5, its text lines up with the field's
             .frame(height: 28)
             .background(RoundedRectangle(cornerRadius: 6).fill(hover ? Theme.panel2 : .clear))
             .contentShape(Rectangle())
