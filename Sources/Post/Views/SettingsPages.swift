@@ -471,7 +471,7 @@ private struct HoverActionsCard: View {
 
 /// How much room the cache may take, picked like a storage size in a store: one tile per size, and a
 /// bar for what's used of it now.
-private struct SizeTiers: View {
+struct SizeTiers: View {
     @Environment(AppModel.self) private var model
     let off: Bool
     static let tiers = [512, 1024, 2048, 4096, 8192, 16384]
@@ -539,12 +539,25 @@ private struct SizeTiers: View {
         }
     }
 
-    /// Roughly how many emails fit, from the ones already kept.
+    /// Roughly how many emails fit, from the ones already kept. Attachments and pictures vary far too much
+    /// for more than a round number: the smallest size gets one, and the others are multiples of it.
     private func estimate(_ mb: Int, _ s: MailCache.Stats?) -> String {
         guard let s, s.messages > 20, s.bytes > 0 else { return " " }
-        let per = Double(s.bytes) / Double(s.messages)
-        let n = Double(mb) * 1_048_576 / per
-        let rounded = n >= 10_000 ? "\(Int((n / 1000).rounded()))k" : n >= 1000 ? String(format: "%.1fk", n / 1000) : "\(Int(n))"
-        return "~\(rounded) emails"
+        let least = Self.tiers[0]
+        let n = Self.round(Double(least) * 1_048_576 * Double(s.messages) / Double(s.bytes)) * Double(mb / least)
+        return "~\(Self.short(n)) emails"
+    }
+
+    /// The nearest of 1, 1.5, 2, 2.5, 3, 4, 5, 6, 8 (times ten, a hundred…).
+    static func round(_ n: Double) -> Double {
+        guard n >= 1 else { return 1 }
+        let unit = pow(10, floor(log10(n)))
+        return [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].min { abs($0 * unit - n) < abs($1 * unit - n) }! * unit
+    }
+
+    /// 960, 1.6k, 30k, 1.3M.
+    static func short(_ n: Double) -> String {
+        let (v, unit) = n >= 1_000_000 ? (n / 1_000_000, "M") : n >= 1000 ? (n / 1000, "k") : (n, "")
+        return (v >= 10 || v == v.rounded() ? "\(Int(v.rounded()))" : String(format: "%.1f", v)) + unit
     }
 }
